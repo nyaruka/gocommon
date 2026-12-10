@@ -1,3 +1,6 @@
+## v1.101.1 (2026-12-10)
+ * Remove FairV2
+
 ## v1.101.0 (2026-12-10)
  * Replace FairV3 with mailroom's leased fair queue
  * Use a GitHub App token for CLA signatures
