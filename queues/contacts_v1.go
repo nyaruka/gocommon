@@ -9,17 +9,19 @@ import (
 	valkey "github.com/gomodule/redigo/redis"
 )
 
-// ContactsV1 is a set of per-contact task queues, each drained in order by one consumer at a time. Consumers learn that
-// a contact has tasks from nudges pushed onto a FairV3 queue, but a push only nudges if the contact has no nudge pending,
-// so a burst of tasks for one contact is drained by the one consumer it nudged. A pending nudge is released when a pop
-// finds the contact's queue empty, or after a TTL in case its consumer never gets that far.
+// ContactsV1 is a set of per-contact task queues. Consumers learn that a contact has tasks from nudges pushed onto a
+// FairV3 queue, but a push only nudges if the contact has no nudge pending, so a burst of tasks for one contact is
+// drained by the one consumer it nudged. A pending nudge is released when a pop finds the contact's queue empty, or
+// after a TTL, renewed by each pop, in case its consumer never gets that far. A nudge can still be sent while another
+// consumer is draining, e.g. if the TTL expires while its nudge waits in the FairV3 queue, so consumers must hold a lock
+// on the contact while draining to keep its tasks in order.
 //
 // A queue with base key "c" and owner "owner1" will have the following keys:
 //   - c:owner1:contact1 - list of tasks for contact1
 //   - c:owner1:contact1:state - "nudged" while a nudge for contact1 is pending
 //
 // Pushes update these keys and the nudge queue's keys atomically, so they must all be in the same hash slot if Valkey is
-// clustered.
+// clustered, e.g. with base key "{foo}:c" for nudges via a FairV3 queue with base key "foo".
 type ContactsV1 struct {
 	keyBase  string
 	nudges   *FairV3
@@ -28,6 +30,9 @@ type ContactsV1 struct {
 
 // NewContactsV1 creates a new set of contact queues with the given key base, which nudge consumers via the given queue.
 func NewContactsV1(keyBase string, nudges *FairV3, nudgeTTL time.Duration) *ContactsV1 {
+	if nudgeTTL < time.Millisecond {
+		panic("nudge TTL must be at least 1ms")
+	}
 	return &ContactsV1{keyBase: keyBase, nudges: nudges, nudgeTTL: nudgeTTL}
 }
 
@@ -55,11 +60,11 @@ func (q *ContactsV1) Push(ctx context.Context, vc valkey.Conn, owner OwnerID, co
 var luaContacts1Pop string
 var scriptContacts1Pop = valkey.NewScript(2, luaContacts1Pop)
 
-// Pop pops the next task off the contact's queue, returning nil if it's empty, in which case its pending nudge is
-// released. Only the consumer the contact's nudge reached should pop, and it should keep popping until the queue is
-// empty, or the contact's remaining tasks will wait for the nudge's TTL and another push.
+// Pop pops the next task off the contact's queue, renewing its pending nudge's TTL, or returns nil if it's empty, in
+// which case its pending nudge is released. A consumer should keep popping until the queue is empty, or the contact's
+// remaining tasks will wait for the nudge's TTL and another push.
 func (q *ContactsV1) Pop(ctx context.Context, vc valkey.Conn, owner OwnerID, contact string) ([]byte, error) {
-	task, err := valkey.Bytes(scriptContacts1Pop.DoContext(ctx, vc, q.contactKey(owner, contact), q.stateKey(owner, contact)))
+	task, err := valkey.Bytes(scriptContacts1Pop.DoContext(ctx, vc, q.contactKey(owner, contact), q.stateKey(owner, contact), q.nudgeTTL.Milliseconds()))
 	if err == valkey.ErrNil {
 		return nil, nil
 	}

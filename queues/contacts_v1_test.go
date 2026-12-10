@@ -74,7 +74,28 @@ func TestContactsV1(t *testing.T) {
 	assert.Equal(t, queues.OwnerID("1"), owner)
 	assert.Equal(t, "nudge:100", string(nudge))
 
+	// nudges are counted like any other task on the nudge queue
+	size, err = nudges.Size(ctx, vc, "1")
+	assert.NoError(t, err)
+	assert.Equal(t, 1, size)
+	assertQueued := func(expected map[string]int) {
+		actual, err := valkey.IntMap(vc.Do("ZRANGE", "{test}:queued", 0, -1, "WITHSCORES"))
+		require.NoError(t, err)
+		assert.Equal(t, expected, actual)
+	}
+	assertQueued(map[string]int{"1": 1, "2": 1})
+
+	// each pop renews the pending nudge's TTL
+	_, err = vc.Do("PEXPIRE", "c:1:100:state", 1000)
+	require.NoError(t, err)
 	pop("1", "100", "task3")
+	assertTTL := func(key string) {
+		ttl, err := valkey.Int(vc.Do("PTTL", key))
+		require.NoError(t, err)
+		assert.Greater(t, ttl, 59000)
+		assert.LessOrEqual(t, ttl, 60000)
+	}
+	assertTTL("c:1:100:state")
 	pop("1", "100", "task1")
 
 	// a push while the queue is being drained is picked up by the same drain without another nudge
@@ -94,12 +115,10 @@ func TestContactsV1(t *testing.T) {
 	assertNudges("1", "01980000-0000-7000-8000-000000000004|nudge:200", "01980000-0000-7000-8000-000000000007|nudge:100")
 
 	// a nudge which is never drained expires, so pushes nudge again
-	ttl, err := valkey.Int(vc.Do("PTTL", "c:1:200:state"))
+	assertTTL("c:1:200:state")
+	_, err = vc.Do("PEXPIRE", "c:1:200:state", 1)
 	require.NoError(t, err)
-	assert.Greater(t, ttl, 59000)
-	assert.LessOrEqual(t, ttl, 60000)
-	_, err = vc.Do("DEL", "c:1:200:state")
-	require.NoError(t, err)
+	time.Sleep(10 * time.Millisecond)
 	push("1", "200", "task8", false, true)
 	assertvk.LGetAll(t, vc, "c:1:200", []string{"task4", "task8"})
 
@@ -109,4 +128,8 @@ func TestContactsV1(t *testing.T) {
 	pop("2", "300", "")
 	assertvk.Get(t, vc, "c:2:300:state", "other")
 	push("2", "300", "task9", false, false)
+}
+
+func TestContactsV1InvalidTTL(t *testing.T) {
+	assert.Panics(t, func() { queues.NewContactsV1("c", queues.NewFairV3("test", 3, time.Minute), 0) })
 }
