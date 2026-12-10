@@ -1,19 +1,15 @@
-local expiresKey = KEYS[1]
-local inflightKey = KEYS[2]
-local deadline = ARGV[1]
-local taskID = ARGV[2]
-local attempts = ARGV[3]
+local leasesKey = KEYS[1]
+local expiresKey = KEYS[2]
+local taskID = ARGV[1]
+local leaseMillis = tonumber(ARGV[2])
 
--- only extend if the task is still leased to this caller, i.e. hasn't been redelivered since
-local record = redis.call("HGET", inflightKey, taskID)
-if record then
-    local sep1 = string.find(record, "|", 1, true)
-    local sep2 = string.find(record, "|", sep1 + 1, true)
-    local sep3 = string.find(record, "|", sep2 + 1, true)
-    if string.sub(record, sep2 + 1, sep3 - 1) == attempts then
-        redis.call("ZADD", expiresKey, deadline, taskID)
-        return 1
-    end
+if redis.call("HEXISTS", leasesKey, taskID) == 0 then
+    -- lease already expired and the task's slot was released
+    return 0
 end
 
-return 0
+local time = redis.call("TIME")
+local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+
+redis.call("ZADD", expiresKey, now + leaseMillis, taskID)
+return 1

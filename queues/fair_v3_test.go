@@ -9,10 +9,10 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"uuid"
 
 	valkey "github.com/gomodule/redigo/redis"
 	"github.com/nyaruka/gocommon/queues"
+	"github.com/nyaruka/gocommon/uuids"
 	"github.com/nyaruka/vkutil/assertvk"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,7 +31,7 @@ func TestFairV3(t *testing.T) {
 	})
 	defer queues.SetNewTaskID(nil)
 
-	q := queues.NewFairV3("test", 3, time.Minute*5, 3)
+	q := queues.NewFairV3("test", 3, time.Minute)
 
 	assertQueued := func(expected map[queues.OwnerID]int) {
 		actualStrings, err := valkey.StringMap(vc.Do("ZRANGE", "{test}:queued", 0, -1, "WITHSCORES"))
@@ -62,14 +62,20 @@ func TestFairV3(t *testing.T) {
 		}
 
 		assert.Equal(t, expected, actual)
+	}
 
-		// the in-flight records should always match the active counts
-		numInFlight := 0
-		for _, count := range expected {
-			numInFlight += count
+	assertLeases := func(expected map[queues.TaskID]queues.OwnerID) {
+		actual, err := valkey.StringMap(vc.Do("HGETALL", "{test}:leases"))
+		require.NoError(t, err)
+
+		expectedStrs := make(map[string]string, len(expected))
+		for id, owner := range expected {
+			expectedStrs[string(id)] = string(owner)
 		}
-		assertvk.HLen(t, vc, "{test}:inflight", numInFlight)
-		assertvk.ZCard(t, vc, "{test}:expires", numInFlight)
+		assert.Equal(t, expectedStrs, actual)
+
+		// and every lease has an expiry
+		assertvk.ZCard(t, vc, "{test}:expires", len(expected))
 	}
 
 	assertTasks := func(owner queues.OwnerID, expected0, expected1 []string) {
@@ -97,7 +103,7 @@ func TestFairV3(t *testing.T) {
 	assertActive(map[queues.OwnerID]int{})
 	assertTasks("owner1", []string{}, []string{})
 	assertTasks("owner2", []string{}, []string{})
-	assertDump(`{"queued": {}, "active": {}, "paused": {}, "inflight": {}, "dead": 0}`)
+	assertDump(`{"queued": {}, "active": {}, "paused": {}, "leased": {}}`)
 
 	task1UUID := assertPushV3(t, q, vc, "owner1", false, []byte(`task1`))
 	task2UUID := assertPushV3(t, q, vc, "owner1", true, []byte(`task2`))
@@ -124,11 +130,13 @@ func TestFairV3(t *testing.T) {
 	assertActive(map[queues.OwnerID]int{"owner1": 2, "owner2": 1})
 	assertTasks("owner1", []string{"01980000-0000-7000-8000-000000000004|task4"}, []string{})
 	assertTasks("owner2", []string{"01980000-0000-7000-8000-000000000003|task3"}, []string{})
-	assertDump(`{"queued": {"owner1": 1, "owner2": 1}, "active": {"owner1": 2, "owner2": 1}, "paused": {}, "inflight": {"owner1": 2, "owner2": 1}, "dead": 0}`)
+	assertLeases(map[queues.TaskID]queues.OwnerID{task2UUID: "owner1", task5UUID: "owner2", task1UUID: "owner1"})
+	assertDump(`{"queued": {"owner1": 1, "owner2": 1}, "active": {"owner1": 2, "owner2": 1}, "paused": {}, "leased": {"owner1": 2, "owner2": 1}}`)
 
 	// mark task2 and task1 (owner1) as complete
-	q.Done(ctx, vc, task2UUID)
-	q.Done(ctx, vc, task1UUID)
+	assertDoneV3(t, q, vc, task2UUID, true)
+	assertDoneV3(t, q, vc, task1UUID, true)
+	assertLeases(map[queues.TaskID]queues.OwnerID{task5UUID: "owner2"})
 
 	assertQueued(map[queues.OwnerID]int{"owner1": 1, "owner2": 1})
 	assertActive(map[queues.OwnerID]int{"owner2": 1})
@@ -149,9 +157,10 @@ func TestFairV3(t *testing.T) {
 	assertActive(map[queues.OwnerID]int{"owner1": 1, "owner2": 2})
 
 	// mark remaining tasks as complete
-	q.Done(ctx, vc, task4UUID)
-	q.Done(ctx, vc, task5UUID)
-	q.Done(ctx, vc, task3UUID)
+	assertDoneV3(t, q, vc, task4UUID, true)
+	assertDoneV3(t, q, vc, task3UUID, true)
+	assertDoneV3(t, q, vc, task5UUID, true)
+	assertLeases(map[queues.TaskID]queues.OwnerID{})
 
 	assertQueued(map[queues.OwnerID]int{})
 	assertActive(map[queues.OwnerID]int{})
@@ -168,7 +177,7 @@ func TestFairV3(t *testing.T) {
 
 	assertQueued(map[queues.OwnerID]int{"owner1": 1, "owner2": 2})
 	assertActive(map[queues.OwnerID]int{"owner1": 1})
-	assertDump(`{"queued": {"owner1": 1, "owner2": 2}, "active": {"owner1": 1}, "paused": {"owner1": 1}, "inflight": {"owner1": 1}, "dead": 0}`)
+	assertDump(`{"queued": {"owner1": 1, "owner2": 2}, "active": {"owner1": 1}, "paused": {"owner1": 1}, "leased": {"owner1": 1}}`)
 
 	paused, err := q.Paused(ctx, vc)
 	assert.NoError(t, err)
@@ -190,10 +199,10 @@ func TestFairV3(t *testing.T) {
 
 	assertPopV3(t, q, vc, task7UUID, "owner1", "task7")
 
-	q.Done(ctx, vc, task6UUID)
-	q.Done(ctx, vc, task7UUID)
-	q.Done(ctx, vc, task8UUID)
-	q.Done(ctx, vc, task9UUID)
+	assertDoneV3(t, q, vc, task6UUID, true)
+	assertDoneV3(t, q, vc, task7UUID, true)
+	assertDoneV3(t, q, vc, task8UUID, true)
+	assertDoneV3(t, q, vc, task9UUID, true)
 
 	assertQueued(map[queues.OwnerID]int{})
 	assertActive(map[queues.OwnerID]int{})
@@ -215,11 +224,12 @@ func TestFairV3(t *testing.T) {
 	assertQueued(map[queues.OwnerID]int{})
 	assertActive(map[queues.OwnerID]int{"owner2": 1})
 
-	// if we somehow call done too many times, the extra calls are no-ops
-	q.Done(ctx, vc, task11UUID)
-	q.Done(ctx, vc, task11UUID)
+	// marking a task done more than once is a no-op
+	assertDoneV3(t, q, vc, task11UUID, true)
+	assertDoneV3(t, q, vc, task11UUID, false)
 
 	assertActive(map[queues.OwnerID]int{})
+	assertLeases(map[queues.TaskID]queues.OwnerID{})
 }
 
 func TestFairV3TaskPayloads(t *testing.T) {
@@ -227,26 +237,45 @@ func TestFairV3TaskPayloads(t *testing.T) {
 	vc := vp.Get()
 	defer vc.Close()
 
-	q := queues.NewFairV3("test", 2, time.Minute*5, 3)
+	q := queues.NewFairV3("test", 2, time.Minute)
 
 	task1UUID := assertPushV3(t, q, vc, "owner1", true, []byte(`{"foo": "|"}`))
 	task2UUID := assertPushV3(t, q, vc, "owner1", true, []byte(`task2`))
 
 	assertPopV3(t, q, vc, task1UUID, "owner1", `{"foo": "|"}`)
 	assertPopV3(t, q, vc, task2UUID, "owner1", "task2")
+}
 
-	// owner IDs can't contain the separator used in the in-flight records
-	_, err := q.Push(t.Context(), vc, "owner|1", false, []byte(`task3`))
-	assert.EqualError(t, err, "owner ID cannot contain '|': owner|1")
+func TestFairV3InvalidPayloads(t *testing.T) {
+	ctx := t.Context()
+	vc := assertvk.ClaimDB(t).Pool().Get()
+	defer vc.Close()
+
+	q := queues.NewFairV3("test", 2, time.Minute)
+
+	// payloads which can't have been pushed by us, i.e. missing an ID or with an invalid ID
+	for _, payload := range []string{`garbage`, `123|{}`} {
+		_, err := vc.Do("RPUSH", "{test}:o:owner1/0", payload)
+		require.NoError(t, err)
+		_, err = vc.Do("ZADD", "{test}:queued", 1, "owner1")
+		require.NoError(t, err)
+
+		_, _, _, _, err = q.Pop(ctx, vc)
+		assert.Error(t, err)
+
+		// and they don't hold slots
+		assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{})
+		assertvk.HLen(t, vc, "{test}:leases", 0)
+		assertvk.ZCard(t, vc, "{test}:expires", 0)
+	}
 }
 
 func TestFairV3MaxActivePerOwner(t *testing.T) {
-	ctx := t.Context()
 	vp := assertvk.ClaimDB(t).Pool()
 	vc := vp.Get()
 	defer vc.Close()
 
-	q := queues.NewFairV3("test", 2, time.Minute*5, 3)
+	q := queues.NewFairV3("test", 2, time.Minute)
 
 	task1UUID := assertPushV3(t, q, vc, "owner1", false, []byte(`task1`))
 	task2UUID := assertPushV3(t, q, vc, "owner1", true, []byte(`task2`))
@@ -256,7 +285,7 @@ func TestFairV3MaxActivePerOwner(t *testing.T) {
 	assertPopV3(t, q, vc, task1UUID, "owner1", "task1")
 	assertPopV3(t, q, vc, "", "", "") // owner1 has reached max active tasks
 
-	q.Done(ctx, vc, task2UUID)
+	assertDoneV3(t, q, vc, task2UUID, true)
 
 	assertPopV3(t, q, vc, task3UUID, "owner1", "task3") // now we can pop task3
 }
@@ -267,212 +296,124 @@ func TestFairV3LeaseExpiry(t *testing.T) {
 	vc := vp.Get()
 	defer vc.Close()
 
-	base := time.Date(2026, 7, 7, 12, 0, 0, 0, time.UTC)
-	now := base
-	queues.SetTimeNow(func() time.Time { return now })
-	defer queues.SetTimeNow(nil)
-
-	q := queues.NewFairV3("test", 3, time.Minute*5, 3)
+	q := queues.NewFairV3("test", 1, 200*time.Millisecond)
 
 	task1UUID := assertPushV3(t, q, vc, "owner1", false, []byte(`task1`))
+	task2UUID := assertPushV3(t, q, vc, "owner1", false, []byte(`task2`))
+	task3UUID := assertPushV3(t, q, vc, "owner1", false, []byte(`task3`))
 
-	p1 := assertPopV3(t, q, vc, task1UUID, "owner1", "task1")
-	assert.Equal(t, 1, p1.Attempts)
+	assertPopV3(t, q, vc, task1UUID, "owner1", "task1")
+	assertPopV3(t, q, vc, "", "", "") // owner1 has reached max active tasks
 
-	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{"owner1": 1})
-	assertvk.HGetAll(t, vc, "{test}:inflight", map[string]string{string(task1UUID): "owner1|0|1|task1"})
-	assertvk.ZScore(t, vc, "{test}:expires", string(task1UUID), float64(base.Add(time.Minute*5).UnixMilli()))
+	// consumer of task1 dies without marking it done.. once its lease expires, a pop releases its slot
+	time.Sleep(250 * time.Millisecond)
 
-	// lease not yet expired so nothing to pop
-	now = base.Add(time.Minute * 4)
-	assertPopV3(t, q, vc, "", "", "")
-
-	// advance past the lease expiry.. task is redelivered with a new lease
-	now = base.Add(time.Minute * 6)
-	p2 := assertPopV3(t, q, vc, task1UUID, "owner1", "task1")
-	assert.Equal(t, 2, p2.Attempts)
-
-	// active count is unchanged because the task still holds its slot
-	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{"owner1": 1})
-	assertvk.HGetAll(t, vc, "{test}:inflight", map[string]string{string(task1UUID): "owner1|0|2|task1"})
-	assertvk.ZScore(t, vc, "{test}:expires", string(task1UUID), float64(base.Add(time.Minute*11).UnixMilli()))
-
-	// done releases the lease and heals the active count
-	assert.NoError(t, q.Done(ctx, vc, p2.ID))
-	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{})
-	assertvk.HLen(t, vc, "{test}:inflight", 0)
-	assertvk.ZCard(t, vc, "{test}:expires", 0)
-
-	// a late done from the original consumer is a no-op
-	assert.NoError(t, q.Done(ctx, vc, p1.ID))
-	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{})
-}
-
-func TestFairV3DeadLetter(t *testing.T) {
-	ctx := t.Context()
-	vp := assertvk.ClaimDB(t).Pool()
-	vc := vp.Get()
-	defer vc.Close()
-
-	base := time.Date(2026, 7, 7, 12, 0, 0, 0, time.UTC)
-	now := base
-	queues.SetTimeNow(func() time.Time { return now })
-	defer queues.SetTimeNow(nil)
-
-	q := queues.NewFairV3("test", 3, time.Minute*5, 2) // tasks can only be delivered twice
-
-	task1UUID := assertPushV3(t, q, vc, "owner1", false, []byte(`task1`))
-
-	p1 := assertPopV3(t, q, vc, task1UUID, "owner1", "task1")
-	assert.Equal(t, 1, p1.Attempts)
-
-	now = now.Add(time.Minute * 6)
-	p2 := assertPopV3(t, q, vc, task1UUID, "owner1", "task1")
-	assert.Equal(t, 2, p2.Attempts)
-
-	// on the next expiry the task has used up its delivery attempts and is moved to the dead list
-	now = now.Add(time.Minute * 6)
-	assertPopV3(t, q, vc, "", "", "")
-
-	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{})
-	assertvk.HLen(t, vc, "{test}:inflight", 0)
-	assertvk.ZCard(t, vc, "{test}:expires", 0)
-	assertvk.LGetAll(t, vc, "{test}:dead", []string{string(task1UUID) + "|owner1|0|2|task1"})
-
-	// done for a dead-lettered task is a no-op
-	assert.NoError(t, q.Done(ctx, vc, p2.ID))
-	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{})
-
-	dump, err := q.Dump(ctx, vc)
+	id, owner, task, expired, err := q.Pop(ctx, vc)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"queued": {}, "active": {}, "paused": {}, "inflight": {}, "dead": 1}`, string(dump))
+	assert.Equal(t, task2UUID, id)
+	assert.Equal(t, queues.OwnerID("owner1"), owner)
+	assert.Equal(t, "task2", string(task))
+	assert.Equal(t, []queues.ExpiredLease{{ID: task1UUID, Owner: "owner1"}}, expired)
+
+	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{"owner1": 1})
+	assertvk.HGetAll(t, vc, "{test}:leases", map[string]string{string(task2UUID): "owner1"})
+
+	// the consumer of task1 was actually just slow.. marking it done now is a no-op
+	assertDoneV3(t, q, vc, task1UUID, false)
+	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{"owner1": 1})
+
+	// a lease expiring doesn't require there to be a task to pop
+	assertDoneV3(t, q, vc, task2UUID, true)
+	assertPopV3(t, q, vc, task3UUID, "owner1", "task3")
+	time.Sleep(250 * time.Millisecond)
+
+	id, _, _, expired, err = q.Pop(ctx, vc)
+	require.NoError(t, err)
+	assert.Equal(t, queues.TaskID(""), id)
+	assert.Equal(t, []queues.ExpiredLease{{ID: task3UUID, Owner: "owner1"}}, expired)
+
+	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{})
+	assertvk.HLen(t, vc, "{test}:leases", 0)
+	assertvk.ZCard(t, vc, "{test}:expires", 0)
 }
 
-func TestFairV3PausedLease(t *testing.T) {
+func TestFairV3LeaseExtension(t *testing.T) {
 	ctx := t.Context()
-	vp := assertvk.ClaimDB(t).Pool()
-	vc := vp.Get()
+	vc := assertvk.ClaimDB(t).Pool().Get()
 	defer vc.Close()
 
-	base := time.Date(2026, 7, 7, 12, 0, 0, 0, time.UTC)
-	now := base
-	queues.SetTimeNow(func() time.Time { return now })
-	defer queues.SetTimeNow(nil)
+	q := queues.NewFairV3("test", 1, 200*time.Millisecond)
 
-	q := queues.NewFairV3("test", 3, time.Minute*5, 3)
-
-	task1UUID := assertPushV3(t, q, vc, "owner1", true, []byte(`task1`))
+	task1UUID := assertPushV3(t, q, vc, "owner1", false, []byte(`task1`))
+	task2UUID := assertPushV3(t, q, vc, "owner1", false, []byte(`task2`))
 
 	assertPopV3(t, q, vc, task1UUID, "owner1", "task1")
 
-	require.NoError(t, q.Pause(ctx, vc, "owner1"))
+	// consumer keeps extending task1's lease beyond its original expiry, so it keeps its slot
+	for range 3 {
+		time.Sleep(100 * time.Millisecond)
+		assertExtendV3(t, q, vc, task1UUID, true)
+		assertPopV3(t, q, vc, "", "", "")
+	}
 
-	// when the lease expires, it's re-armed instead of the task being redelivered
-	now = base.Add(time.Minute * 6)
-	assertPopV3(t, q, vc, "", "", "")
+	assertDoneV3(t, q, vc, task1UUID, true)
+	assertExtendV3(t, q, vc, task1UUID, false) // can't extend a task that's done
 
-	assertvk.ZGetAll(t, vc, "{test}:queued", map[string]float64{})
-	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{"owner1": 1})
-	assertvk.HGetAll(t, vc, "{test}:inflight", map[string]string{string(task1UUID): "owner1|1|1|task1"})
-	assertvk.ZScore(t, vc, "{test}:expires", string(task1UUID), float64(base.Add(time.Minute*11).UnixMilli()))
+	// consumer of task2 stops extending its lease, so once it expires its slot is released and it can't be extended
+	assertPopV3(t, q, vc, task2UUID, "owner1", "task2")
+	time.Sleep(250 * time.Millisecond)
 
-	require.NoError(t, q.Resume(ctx, vc, "owner1"))
+	id, _, _, expired, err := q.Pop(ctx, vc)
+	require.NoError(t, err)
+	assert.Equal(t, queues.TaskID(""), id)
+	assert.Equal(t, []queues.ExpiredLease{{ID: task2UUID, Owner: "owner1"}}, expired)
 
-	// still within the re-armed lease.. nothing to pop
-	assertPopV3(t, q, vc, "", "", "")
-
-	// once the re-armed lease expires, the task is redelivered with its attempts preserved
-	now = base.Add(time.Minute * 12)
-	p2 := assertPopV3(t, q, vc, task1UUID, "owner1", "task1")
-	assert.Equal(t, 2, p2.Attempts)
-
-	assert.NoError(t, q.Done(ctx, vc, p2.ID))
-	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{})
-}
-
-func TestFairV3Extend(t *testing.T) {
-	ctx := t.Context()
-	vp := assertvk.ClaimDB(t).Pool()
-	vc := vp.Get()
-	defer vc.Close()
-
-	base := time.Date(2026, 7, 7, 12, 0, 0, 0, time.UTC)
-	now := base
-	queues.SetTimeNow(func() time.Time { return now })
-	defer queues.SetTimeNow(nil)
-
-	q := queues.NewFairV3("test", 3, time.Minute*5, 3)
-
-	task1UUID := assertPushV3(t, q, vc, "owner1", false, []byte(`task1`))
-
-	p1 := assertPopV3(t, q, vc, task1UUID, "owner1", "task1")
-
-	// extend the lease before it expires
-	now = base.Add(time.Minute * 4)
-	extended, err := q.Extend(ctx, vc, p1.ID, p1.Attempts, time.Minute*5)
-	assert.NoError(t, err)
-	assert.True(t, extended)
-	assertvk.ZScore(t, vc, "{test}:expires", string(task1UUID), float64(base.Add(time.Minute*9).UnixMilli()))
-
-	// past the original expiry but within the extended lease.. nothing to pop
-	now = base.Add(time.Minute * 6)
-	assertPopV3(t, q, vc, "", "", "")
-
-	// past the extended lease.. task is redelivered
-	now = base.Add(time.Minute * 10)
-	p2 := assertPopV3(t, q, vc, task1UUID, "owner1", "task1")
-	assert.Equal(t, 2, p2.Attempts)
-
-	// the original consumer's extend is now fenced off and doesn't touch the new lease
-	now = base.Add(time.Minute * 11)
-	extended, err = q.Extend(ctx, vc, p1.ID, p1.Attempts, time.Minute*5)
-	assert.NoError(t, err)
-	assert.False(t, extended)
-	assertvk.ZScore(t, vc, "{test}:expires", string(task1UUID), float64(base.Add(time.Minute*15).UnixMilli()))
-
-	// but the current holder can extend
-	extended, err = q.Extend(ctx, vc, p2.ID, p2.Attempts, time.Minute*5)
-	assert.NoError(t, err)
-	assert.True(t, extended)
-	assertvk.ZScore(t, vc, "{test}:expires", string(task1UUID), float64(base.Add(time.Minute*16).UnixMilli()))
-
-	assert.NoError(t, q.Done(ctx, vc, p2.ID))
-
-	// can't extend a lease that no longer exists
-	extended, err = q.Extend(ctx, vc, p2.ID, p2.Attempts, time.Minute*5)
-	assert.NoError(t, err)
-	assert.False(t, extended)
+	assertExtendV3(t, q, vc, task2UUID, false)
+	assertvk.HLen(t, vc, "{test}:leases", 0)
+	assertvk.ZCard(t, vc, "{test}:expires", 0)
 }
 
 func TestFairV3Reconcile(t *testing.T) {
 	ctx := t.Context()
-	vp := assertvk.ClaimDB(t).Pool()
-	vc := vp.Get()
+	vc := assertvk.ClaimDB(t).Pool().Get()
 	defer vc.Close()
 
-	q := queues.NewFairV3("test", 3, time.Minute*5, 3)
+	q := queues.NewFairV3("test", 5, time.Minute)
 
-	// simulate leaked active counts, e.g. from consumers which died before tasks were recorded as in-flight
-	_, err := vc.Do("ZADD", "{test}:active", 3, "owner1")
+	assertPushV3(t, q, vc, "owner1", false, []byte(`task1`))
+	assertPushV3(t, q, vc, "owner1", false, []byte(`task2`))
+	assertPushV3(t, q, vc, "owner2", false, []byte(`task3`))
+	for range 3 {
+		_, _, _, _, err := q.Pop(ctx, vc)
+		require.NoError(t, err)
+	}
+
+	// nothing to correct
+	changes, err := q.Reconcile(ctx, vc)
+	require.NoError(t, err)
+	assert.Equal(t, []queues.ActiveChange{}, changes)
+
+	// simulate drift: slots held without leases for owner1 and owner3, and owner2's count lost
+	_, err = vc.Do("ZINCRBY", "{test}:active", 3, "owner1")
+	require.NoError(t, err)
+	_, err = vc.Do("ZADD", "{test}:active", 2, "owner3")
+	require.NoError(t, err)
+	_, err = vc.Do("ZREM", "{test}:active", "owner2")
 	require.NoError(t, err)
 
-	// owner1 appears to be at max active tasks so their queued tasks are starved
-	task1UUID := assertPushV3(t, q, vc, "owner1", false, []byte(`task1`))
-	assertPopV3(t, q, vc, "", "", "")
+	changes, err = q.Reconcile(ctx, vc)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []queues.ActiveChange{
+		{Owner: "owner1", Old: 5, New: 2},
+		{Owner: "owner3", Old: 2, New: 0},
+		{Owner: "owner2", Old: 0, New: 1},
+	}, changes)
 
-	// reconciling rebuilds the active counts from the in-flight records
-	require.NoError(t, q.Reconcile(ctx, vc))
-	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{})
+	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{"owner1": 2, "owner2": 1})
 
-	p1 := assertPopV3(t, q, vc, task1UUID, "owner1", "task1")
-	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{"owner1": 1})
-
-	// reconciling again is a no-op because the counts match the in-flight records
-	require.NoError(t, q.Reconcile(ctx, vc))
-	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{"owner1": 1})
-
-	require.NoError(t, q.Done(ctx, vc, p1.ID))
-	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{})
+	changes, err = q.Reconcile(ctx, vc)
+	require.NoError(t, err)
+	assert.Equal(t, []queues.ActiveChange{}, changes)
 }
 
 func TestFairV3Concurrency(t *testing.T) {
@@ -481,7 +422,7 @@ func TestFairV3Concurrency(t *testing.T) {
 	vc := vp.Get()
 	defer vc.Close()
 
-	q := queues.NewFairV3("test", 5, time.Minute*5, 3) // one owner can only occupy 5 of the 10 consumers at a time
+	q := queues.NewFairV3("test", 5, time.Minute) // one owner can only occupy 5 of the 10 consumers at a time
 
 	type ownerAndTask struct {
 		owner queues.OwnerID
@@ -520,7 +461,7 @@ func TestFairV3Concurrency(t *testing.T) {
 
 			for range numTasks / 5 {
 				owner := queues.OwnerID(fmt.Sprintf("owner%d", rand.IntN(5)+1)) // five possible owners (1...5)
-				task := []byte(uuid.NewV7().String())
+				task := []byte(string(uuids.NewV7()))
 				_, err := q.Push(ctx, vc, owner, false, task)
 				assert.NoError(t, err, "Producer %d failed to push task for owner %s", i, owner)
 
@@ -541,20 +482,17 @@ func TestFairV3Concurrency(t *testing.T) {
 			defer vc.Close()
 
 			for {
-				p, err := q.Pop(ctx, vc)
+				id, owner, task, _, err := q.Pop(ctx, vc)
 				assert.NoError(t, err, "Consumer %d failed to pop task", i)
 
-				if p != nil {
+				if id != "" {
 					time.Sleep(time.Duration(rand.IntN(5)) * time.Millisecond)
 
-					err = q.Done(ctx, vc, p.ID)
+					released, err := q.Done(ctx, vc, id)
 					assert.NoError(t, err, "Consumer %d failed to mark task done", i)
+					assert.True(t, released, "Consumer %d found task %s already released", i, id)
 
-					recordTaskProcessed(p.Owner, string(p.Task))
-
-					fmt.Printf("Consumer %d processed task %s for owner %s\n", i, string(p.Task), p.Owner)
-				} else {
-					fmt.Printf("Consumer %d got no task when popping\n", i)
+					recordTaskProcessed(owner, string(task))
 				}
 				// Check if all tasks have been processed
 				mutex.Lock()
@@ -577,7 +515,7 @@ func TestFairV3Concurrency(t *testing.T) {
 
 	assertvk.ZGetAll(t, vc, "{test}:queued", map[string]float64{})
 	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{})
-	assertvk.HLen(t, vc, "{test}:inflight", 0)
+	assertvk.HLen(t, vc, "{test}:leases", 0)
 	assertvk.ZCard(t, vc, "{test}:expires", 0)
 
 	for i := range 5 {
@@ -586,100 +524,80 @@ func TestFairV3Concurrency(t *testing.T) {
 	}
 }
 
-func TestFairV3ConcurrencyWithKills(t *testing.T) {
+func TestFairV3ConcurrencyWithDeaths(t *testing.T) {
 	ctx := t.Context()
 	vp := assertvk.ClaimDB(t).Pool()
 	vc := vp.Get()
 	defer vc.Close()
 
-	// short lease (real time) so tasks abandoned by killed consumers are redelivered quickly, and enough
-	// attempts that repeated kills of the same task never dead-letter it
-	q := queues.NewFairV3("test", 5, time.Millisecond*250, 100)
+	// short lease (real time) so slots of tasks abandoned by dead consumers are released quickly
+	q := queues.NewFairV3("test", 3, 300*time.Millisecond)
 
-	numTasks := 500
-	pushed := make(map[string]bool, numTasks)
-	processed := make(map[string]bool, numTasks)
-	kills, redeliveries := 0, 0
+	numTasks := 300
+	for range numTasks {
+		owner := queues.OwnerID(fmt.Sprintf("owner%d", rand.IntN(3)+1))
+		_, err := q.Push(ctx, vc, owner, false, []byte(string(uuids.NewV7())))
+		require.NoError(t, err)
+	}
 
 	var wg sync.WaitGroup
 	var mutex sync.Mutex
+	popped, abandoned := 0, 0
 
-	// start 5 producers to push tasks concurrently
-	for i := range 5 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-
-			vc := vp.Get()
-			defer vc.Close()
-
-			for range numTasks / 5 {
-				owner := queues.OwnerID(fmt.Sprintf("owner%d", rand.IntN(5)+1))
-				task := []byte(uuid.NewV7().String())
-				_, err := q.Push(ctx, vc, owner, false, task)
-				assert.NoError(t, err, "Producer %d failed to push task for owner %s", i, owner)
-
-				mutex.Lock()
-				pushed[string(task)] = true
-				mutex.Unlock()
-			}
-		}()
-	}
-
-	// start 10 consumers which are "killed" on ~20% of deliveries, i.e. never mark the task done
+	// start 10 consumers which "die" on ~20% of tasks, i.e. never mark them done
 	for i := range 10 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-
+		wg.Go(func() {
 			vc := vp.Get()
 			defer vc.Close()
 
 			for {
-				p, err := q.Pop(ctx, vc)
+				id, _, _, _, err := q.Pop(ctx, vc)
 				assert.NoError(t, err, "Consumer %d failed to pop task", i)
 
-				if p != nil && rand.IntN(5) == 0 {
-					mutex.Lock()
-					kills++
-					mutex.Unlock()
-				} else if p != nil {
-					err = q.Done(ctx, vc, p.ID)
-					assert.NoError(t, err, "Consumer %d failed to mark task done", i)
-
-					mutex.Lock()
-					processed[string(p.Task)] = true
-					if p.Attempts > 1 {
-						redeliveries++
-					}
-					mutex.Unlock()
-				}
-
 				mutex.Lock()
-				allDone := len(processed) >= numTasks
+				if id != "" {
+					popped++
+				}
+				allPopped := popped >= numTasks
 				mutex.Unlock()
 
-				if allDone {
+				if id != "" {
+					if rand.IntN(5) == 0 {
+						mutex.Lock()
+						abandoned++
+						mutex.Unlock()
+					} else {
+						_, err := q.Done(ctx, vc, id)
+						assert.NoError(t, err, "Consumer %d failed to mark task done", i)
+					}
+				}
+
+				if allPopped {
 					return
 				}
 				time.Sleep(time.Millisecond)
 			}
-		}()
+		})
 	}
 
 	wg.Wait()
 
-	// every pushed task was processed at least once, via redelivery if its consumer was killed
-	assert.Equal(t, pushed, processed)
-	assert.Greater(t, kills, 0, "expected some deliveries to be killed")
-	assert.Greater(t, redeliveries, 0, "expected some tasks to be redelivered")
+	assert.Equal(t, numTasks, popped)
+	assert.Greater(t, abandoned, 0)
 
-	// and all state converges to empty
+	// once remaining leases expire, the next pop releases every slot still held by abandoned tasks
+	time.Sleep(350 * time.Millisecond)
+
+	for range numTasks / queues.ReapLimit {
+		id, _, _, _, err := q.Pop(ctx, vc)
+		require.NoError(t, err)
+		assert.Equal(t, queues.TaskID(""), id)
+	}
+
 	assertvk.ZGetAll(t, vc, "{test}:queued", map[string]float64{})
 	assertvk.ZGetAll(t, vc, "{test}:active", map[string]float64{})
-	assertvk.HLen(t, vc, "{test}:inflight", 0)
+	assertvk.HLen(t, vc, "{test}:leases", 0)
 	assertvk.ZCard(t, vc, "{test}:expires", 0)
-	assertvk.LLen(t, vc, "{test}:dead", 0)
 }
 
 // assertPush is a helper function that asserts the result of a Push operation
@@ -691,19 +609,30 @@ func assertPushV3(t *testing.T, q *queues.FairV3, vc valkey.Conn, owner queues.O
 	return id
 }
 
-// assertPop is a helper function that asserts the result of a Pop operation
-func assertPopV3(t *testing.T, q *queues.FairV3, vc valkey.Conn, expectedID queues.TaskID, expectedOwner queues.OwnerID, expectedTask string) *queues.PoppedTask {
-	ctx := t.Context()
-
-	p, err := q.Pop(ctx, vc)
+// assertPop is a helper function that asserts the result of a pop operation
+func assertPopV3(t *testing.T, q *queues.FairV3, vc valkey.Conn, expectedID queues.TaskID, expectedOwner queues.OwnerID, expectedTask string) {
+	id, owner, task, _, err := q.Pop(t.Context(), vc)
 	require.NoError(t, err)
 	if expectedTask != "" {
-		require.NotNil(t, p)
-		assert.Equal(t, expectedID, p.ID)
-		assert.Equal(t, expectedOwner, p.Owner)
-		assert.Equal(t, expectedTask, string(p.Task))
+		assert.Equal(t, expectedID, id)
+		assert.Equal(t, expectedOwner, owner)
+		assert.Equal(t, expectedTask, string(task))
 	} else {
-		assert.Nil(t, p)
+		assert.Equal(t, queues.TaskID(""), id)
+		assert.Nil(t, task)
 	}
-	return p
+}
+
+// assertDone is a helper function that asserts the result of a done operation
+func assertDoneV3(t *testing.T, q *queues.FairV3, vc valkey.Conn, id queues.TaskID, expectedReleased bool) {
+	released, err := q.Done(t.Context(), vc, id)
+	require.NoError(t, err)
+	assert.Equal(t, expectedReleased, released, "released mismatch for task %s", id)
+}
+
+// assertExtend is a helper function that asserts the result of an extend operation
+func assertExtendV3(t *testing.T, q *queues.FairV3, vc valkey.Conn, id queues.TaskID, expectedExtended bool) {
+	extended, err := q.Extend(t.Context(), vc, id)
+	require.NoError(t, err)
+	assert.Equal(t, expectedExtended, extended, "extended mismatch for task %s", id)
 }
