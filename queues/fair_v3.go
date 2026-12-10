@@ -57,30 +57,35 @@ type ActiveChange struct {
 	Old, New int
 }
 
-// lua/fair3_push.lua only touches the keys and payload framing it's passed, so other scripts can push onto these
-// queues by doing the same.
-//
+//go:embed lua/fair3_push_fn.lua
+var luaFair3PushFn string
+
 //go:embed lua/fair3_push.lua
 var luaFair3Push string
-var scriptFair3Push = valkey.NewScript(4, luaFair3Push)
+var scriptFair3Push = valkey.NewScript(4, luaFair3PushFn+luaFair3Push)
 
 // Push adds the passed in task to our queue for execution
 func (q *FairV3) Push(ctx context.Context, vc valkey.Conn, owner OwnerID, priority bool, task []byte) (TaskID, error) {
+	id, payload := frameTask(task)
+	queueKeys := q.queueKeys(owner)
+
+	_, err := scriptFair3Push.DoContext(ctx, vc, q.queuedKey(), q.activeKey(), queueKeys[0], queueKeys[1], owner, priority, payload)
+	if err != nil {
+		return "", fmt.Errorf("error pushing task for owner %s: %w", owner, err)
+	}
+	return id, nil
+}
+
+// frameTask assigns a new ID to the given task and prepends it
+func frameTask(task []byte) (TaskID, []byte) {
 	id := newTaskID()
 
-	// prepend UUID to the task
 	var payload bytes.Buffer
 	payload.WriteString(string(id))
 	payload.WriteByte('|')
 	payload.Write(task)
 
-	queueKeys := q.queueKeys(owner)
-
-	_, err := scriptFair3Push.DoContext(ctx, vc, q.queuedKey(), q.activeKey(), queueKeys[0], queueKeys[1], owner, priority, payload.Bytes())
-	if err != nil {
-		return "", fmt.Errorf("error pushing task for owner %s: %w", owner, err)
-	}
-	return id, nil
+	return id, payload.Bytes()
 }
 
 //go:embed lua/fair3_pop.lua
