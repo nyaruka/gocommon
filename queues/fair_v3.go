@@ -16,7 +16,7 @@ import (
 // it done, the lease expires and the slot is released by a later pop, so owners can't be starved of slots by tasks
 // which will never complete. The task itself is lost.
 //
-// Consumers which pop without leases and mark tasks done by owner (i.e. FairV2) may share the same queue, so owners'
+// Consumers which pop without leases and mark tasks done by owner may share the same queue, so owners'
 // active counts may include slots held without leases. Reconcile corrects these once no such consumers remain.
 //
 // A queue with base key "foo" and owners "owner1" and "owner2" will have the following keys:
