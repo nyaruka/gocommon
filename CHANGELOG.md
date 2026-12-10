@@ -1,3 +1,7 @@
+## v1.101.0 (2026-12-10)
+ * Replace FairV3 with mailroom's leased fair queue
+ * Use a GitHub App token for CLA signatures
+
 ## v1.100.3 (2026-11-20)
  * Add dbutil.NewWriteConnector which discards connections that get read-only errors
  * Run CI against PostgreSQL 18
