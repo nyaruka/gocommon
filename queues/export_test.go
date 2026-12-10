@@ -17,3 +17,5 @@ func SetTimeNow(fn func() time.Time) {
 	}
 	timeNow = fn
 }
+
+const ReapLimit = reapLimit

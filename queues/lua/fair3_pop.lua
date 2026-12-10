@@ -2,19 +2,16 @@ local queuedKey = KEYS[1]
 local activeKey = KEYS[2]
 local pausedKey = KEYS[3]
 local tempKey = KEYS[4]
-local inflightKey = KEYS[5]
+local leasesKey = KEYS[5]
 local expiresKey = KEYS[6]
-local deadKey = KEYS[7]
 local keyBase = ARGV[1]
 local maxActivePerOwner = ARGV[2]
-local now = ARGV[3]
-local deadline = ARGV[4]
-local maxAttempts = tonumber(ARGV[5])
+local leaseMillis = tonumber(ARGV[3])
+local reapLimit = tonumber(ARGV[4])
 
--- owner queue keys share our hash tag so are safe to construct here even in cluster mode
-local function queueKeys(owner)
-    return "{" .. keyBase .. "}:o:" .. owner .. "/0", "{" .. keyBase .. "}:o:" .. owner .. "/1"
-end
+-- use the server's clock so that leases don't depend on the clocks of the hosts popping tasks
+local time = redis.call("TIME")
+local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
 
 local function decrActive(owner)
     local activeCount = tonumber(redis.call("ZINCRBY", activeKey, -1, owner))
@@ -23,50 +20,18 @@ local function decrActive(owner)
     end
 end
 
--- sets an owner's queued score from their actual queue sizes
-local function updateQueued(owner, q0Key, q1Key)
-    local size = redis.call("LLEN", q0Key) + redis.call("LLEN", q1Key)
-    if size > 0 then
-        redis.call("ZADD", queuedKey, size, owner)
-    else
-        redis.call("ZREM", queuedKey, owner)
+-- release the slots of tasks whose leases have expired, i.e. whose consumers died without marking them done or have
+-- run for longer than the lease
+local reaped = {}
+for _, taskID in ipairs(redis.call("ZRANGEBYSCORE", expiresKey, "-inf", now, "LIMIT", 0, reapLimit)) do
+    local owner = redis.call("HGET", leasesKey, taskID)
+    if owner then
+        redis.call("HDEL", leasesKey, taskID)
+        decrActive(owner)
+        table.insert(reaped, taskID)
+        table.insert(reaped, owner)
     end
-end
-
--- first look for in-flight tasks whose leases have expired, i.e. tasks whose consumers died or ran past their leases
-local expired = redis.call("ZRANGEBYSCORE", expiresKey, "-inf", now, "LIMIT", 0, 10)
-for _, taskID in ipairs(expired) do
-    local record = redis.call("HGET", inflightKey, taskID)
-    if not record then
-        -- orphaned expiry entry.. just remove it
-        redis.call("ZREM", expiresKey, taskID)
-    else
-        local sep1 = string.find(record, "|", 1, true)
-        local sep2 = string.find(record, "|", sep1 + 1, true)
-        local sep3 = string.find(record, "|", sep2 + 1, true)
-        local owner = string.sub(record, 1, sep1 - 1)
-        local priority = string.sub(record, sep1 + 1, sep2 - 1)
-        local attempts = tonumber(string.sub(record, sep2 + 1, sep3 - 1))
-        local task = string.sub(record, sep3 + 1)
-
-        if attempts >= maxAttempts then
-            -- task has been delivered too many times.. move to the dead list
-            redis.call("RPUSH", deadKey, taskID .. "|" .. record)
-            redis.call("LTRIM", deadKey, -1000, -1)
-            redis.call("HDEL", inflightKey, taskID)
-            redis.call("ZREM", expiresKey, taskID)
-            decrActive(owner)
-        elseif redis.call("SISMEMBER", pausedKey, owner) == 1 then
-            -- owner is paused so re-arm the lease.. the task will be redelivered after they're resumed
-            redis.call("ZADD", expiresKey, deadline, taskID)
-        else
-            -- redeliver with a new lease.. active count is unchanged as the task still holds its slot
-            attempts = attempts + 1
-            redis.call("HSET", inflightKey, taskID, owner .. "|" .. priority .. "|" .. attempts .. "|" .. task)
-            redis.call("ZADD", expiresKey, deadline, taskID)
-            return {taskID, owner, attempts, task}
-        end
-    end
+    redis.call("ZREM", expiresKey, taskID)
 end
 
 -- create a new set which is union of queued and active owners, with scores from active
@@ -83,41 +48,44 @@ redis.call("EXPIRE", tempKey, 60)
 
 -- get the owner with the least active tasks
 local result = redis.call("ZRANGEBYSCORE", tempKey, "-inf", "(" .. maxActivePerOwner, "LIMIT", 0, 1)
-
--- nothing? return nothing
 local owner = result[1]
 if not owner then
-    return false
+    return {"none", "", "", "", reaped}
 end
 
-local q0Key, q1Key = queueKeys(owner)
+-- owner queues share our hash tag so are safe to construct here even in cluster mode
+local queue0Key = "{" .. keyBase .. "}:o:" .. owner .. "/0"
+local queue1Key = "{" .. keyBase .. "}:o:" .. owner .. "/1"
 
 -- pop off their queues (priority first)
-local priority = "1"
-local payload = redis.call("LPOP", q1Key)
+local payload = redis.call("LPOP", queue1Key)
 if not payload then
-    priority = "0"
-    payload = redis.call("LPOP", q0Key)
+    payload = redis.call("LPOP", queue0Key)
+end
+
+-- set their queued score from their actual queue sizes
+local size = redis.call("LLEN", queue0Key) + redis.call("LLEN", queue1Key)
+if size > 0 then
+    redis.call("ZADD", queuedKey, size, owner)
+else
+    redis.call("ZREM", queuedKey, owner)
 end
 
 if not payload then
-    -- owner had no queued tasks after all.. fix their queued score and tell caller to try again
-    updateQueued(owner, q0Key, q1Key)
-    return {}
+    -- owner had no queued tasks after all.. caller should try again
+    return {"retry", "", owner, "", reaped}
 end
-
-updateQueued(owner, q0Key, q1Key)
 
 local sep = string.find(payload, "|", 1, true)
 if not sep then
-    return redis.error_reply("invalid task payload: " .. payload)
+    return {"invalid", "", owner, payload, reaped}
 end
+
 local taskID = string.sub(payload, 1, sep - 1)
-local task = string.sub(payload, sep + 1)
 
--- record task as in-flight with a lease
+-- task holds a slot for its owner until it's marked done or its lease expires
 redis.call("ZINCRBY", activeKey, 1, owner)
-redis.call("HSET", inflightKey, taskID, owner .. "|" .. priority .. "|1|" .. task)
-redis.call("ZADD", expiresKey, deadline, taskID)
+redis.call("HSET", leasesKey, taskID, owner)
+redis.call("ZADD", expiresKey, now + leaseMillis, taskID)
 
-return {taskID, owner, 1, task}
+return {"task", taskID, owner, string.sub(payload, sep + 1), reaped}

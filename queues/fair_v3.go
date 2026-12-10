@@ -5,60 +5,66 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"strings"
 	"time"
 
 	valkey "github.com/gomodule/redigo/redis"
 )
 
-// FairV3 implements a fair queue where tasks are distributed evenly across owners, and tasks are leased to consumers
-// so that tasks whose consumers die can be redelivered.
+// FairV3 implements a fair queue where tasks are distributed evenly across owners, each of which can only have a
+// limited number of active tasks at a time. A popped task holds one of its owner's active slots under a lease until the
+// consumer marks it done, extending the lease for as long as it's working on it. If the consumer dies without marking
+// it done, the lease expires and the slot is released by a later pop, so owners can't be starved of slots by tasks
+// which will never complete. The task itself is lost.
+//
+// Consumers which pop without leases and mark tasks done by owner (i.e. FairV2) may share the same queue, so owners'
+// active counts may include slots held without leases. Reconcile corrects these once no such consumers remain.
 //
 // A queue with base key "foo" and owners "owner1" and "owner2" will have the following keys:
-//   - {foo}:queued - zset of owners scored by number of queued tasks
-//   - {foo}:active - zset of owners scored by number of in-flight tasks
+//   - {foo}:queued - set of owners scored by number of queued tasks
+//   - {foo}:active - set of owners scored by number of active tasks
 //   - {foo}:paused - set of paused owners
-//   - {foo}:inflight - hash of in-flight task IDs to records of those tasks
-//   - {foo}:expires - zset of in-flight task IDs scored by lease expiry time
-//   - {foo}:dead - list of tasks which exceeded the max number of delivery attempts
+//   - {foo}:leases - hash of leased task IDs to their owners
+//   - {foo}:expires - set of leased task IDs scored by lease expiry time (millis)
 //   - {foo}:temp - used internally
 //   - {foo}:o:owner1/0 - e.g. list of tasks for owner1 with priority 0 (low)
 //   - {foo}:o:owner1/1 - e.g. list of tasks for owner1 with priority 1 (high)
 //   - {foo}:o:owner2/0 - e.g. list of tasks for owner2 with priority 0 (low)
 //   - {foo}:o:owner2/1 - e.g. list of tasks for owner2 with priority 1 (high)
 //
-// Every popped task is recorded as in-flight with a lease. Consumers must call Done when a task completes, and can
-// call Extend if they need to hold a task for longer than the lease duration. If a consumer dies without calling
-// Done, the task's lease eventually expires and the task is redelivered to a subsequent caller of Pop. Tasks which
-// have been delivered the max number of attempts are instead moved to the dead list, and expired tasks of paused
-// owners keep their leases re-armed until the owner is resumed. Delivery is thus at-least-once: consumers can see
-// the same task more than once if a previous consumer died holding it or ran past its lease.
-//
 // Note: it would be nice if owner queues could use distict hash tags and so live on different nodes in a cluster, but
 // our push and pop scripts require atomic changes to the queued/active sets and the task lists.
 type FairV3 struct {
 	keyBase           string
 	maxActivePerOwner int           // max number of active tasks per owner
-	lease             time.Duration // how long a popped task remains in-flight before it can be redelivered
-	maxAttempts       int           // max number of times a task can be delivered before it is moved to the dead list
+	lease             time.Duration // how long a popped task holds its owner's slot unless marked done
 }
 
 // NewFairV3 creates a new fair queue with the given key base.
-func NewFairV3(keyBase string, maxActivePerOwner int, lease time.Duration, maxAttempts int) *FairV3 {
-	return &FairV3{keyBase: keyBase, maxActivePerOwner: maxActivePerOwner, lease: lease, maxAttempts: maxAttempts}
+func NewFairV3(keyBase string, maxActivePerOwner int, lease time.Duration) *FairV3 {
+	return &FairV3{keyBase: keyBase, maxActivePerOwner: maxActivePerOwner, lease: lease}
 }
 
+// ExpiredLease is a task whose lease expired and had its owner's slot released
+type ExpiredLease struct {
+	ID    TaskID
+	Owner OwnerID
+}
+
+// ActiveChange is a correction made by Reconcile to an owner's active count
+type ActiveChange struct {
+	Owner    OwnerID
+	Old, New int
+}
+
+// lua/fair3_push.lua only touches the keys and payload framing it's passed, so other scripts can push onto these
+// queues by doing the same.
+//
 //go:embed lua/fair3_push.lua
 var luaFair3Push string
 var scriptFair3Push = valkey.NewScript(4, luaFair3Push)
 
-// Push adds the passed in task to our queue for execution. Owner IDs must not contain '|' as it's used as a
-// separator in the in-flight records.
+// Push adds the passed in task to our queue for execution
 func (q *FairV3) Push(ctx context.Context, vc valkey.Conn, owner OwnerID, priority bool, task []byte) (TaskID, error) {
-	if strings.ContainsRune(string(owner), '|') {
-		return "", fmt.Errorf("owner ID cannot contain '|': %s", owner)
-	}
-
 	id := newTaskID()
 
 	// prepend UUID to the task
@@ -76,50 +82,56 @@ func (q *FairV3) Push(ctx context.Context, vc valkey.Conn, owner OwnerID, priori
 	return id, nil
 }
 
-// PoppedTask is a task delivered to a consumer for processing.
-type PoppedTask struct {
-	ID       TaskID
-	Owner    OwnerID
-	Attempts int // number of times this task has been delivered, i.e. 1 for a first delivery
-	Task     []byte
-}
-
 //go:embed lua/fair3_pop.lua
 var luaFair3Pop string
-var scriptFair3Pop = valkey.NewScript(7, luaFair3Pop)
+var scriptFair3Pop = valkey.NewScript(6, luaFair3Pop)
 
-// Pop pops the next task off our queue, prioritizing redelivery of in-flight tasks whose leases have expired.
-// Returns nil if there are no tasks to pop.
-func (q *FairV3) Pop(ctx context.Context, vc valkey.Conn) (*PoppedTask, error) {
+// max number of expired leases released by each pop
+const reapLimit = 100
+
+// Pop pops the next task off our queue, returning an empty ID if there are no tasks available. It also returns any
+// expired leases it released.
+func (q *FairV3) Pop(ctx context.Context, vc valkey.Conn) (TaskID, OwnerID, []byte, []ExpiredLease, error) {
+	var expired []ExpiredLease
+
 	for {
-		now := timeNow()
-		reply, err := scriptFair3Pop.DoContext(ctx, vc,
-			q.queuedKey(), q.activeKey(), q.pausedKey(), q.tempKey(), q.inflightKey(), q.expiresKey(), q.deadKey(),
-			q.keyBase, q.maxActivePerOwner, now.UnixMilli(), now.Add(q.lease).UnixMilli(), q.maxAttempts,
-		)
+		vals, err := valkey.Values(scriptFair3Pop.DoContext(ctx, vc,
+			q.queuedKey(), q.activeKey(), q.pausedKey(), q.tempKey(), q.leasesKey(), q.expiresKey(),
+			q.keyBase, q.maxActivePerOwner, q.lease.Milliseconds(), reapLimit,
+		))
 		if err != nil {
-			return nil, fmt.Errorf("error popping task: %w", err)
-		}
-		if reply == nil { // no owners with queued tasks
-			return nil, nil
+			return "", "", nil, expired, fmt.Errorf("error popping task: %w", err)
 		}
 
-		vals, err := valkey.Values(reply, nil)
-		if err != nil {
-			return nil, fmt.Errorf("error reading pop result: %w", err)
-		}
-		if len(vals) == 0 {
-			continue // selected owner turned out to have no queued tasks, try again
-		}
-
-		var id, owner string
-		var attempts int
+		var status, id, owner string
 		var task []byte
-		if _, err := valkey.Scan(vals, &id, &owner, &attempts, &task); err != nil {
-			return nil, fmt.Errorf("error scanning pop result: %w", err)
+		var reapedVals []any
+		if _, err := valkey.Scan(vals, &status, &id, &owner, &task, &reapedVals); err != nil {
+			return "", "", nil, expired, fmt.Errorf("error reading popped task: %w", err)
+		}
+		reaped, err := valkey.Strings(reapedVals, nil)
+		if err != nil {
+			return "", "", nil, expired, fmt.Errorf("error reading expired leases: %w", err)
 		}
 
-		return &PoppedTask{ID: TaskID(id), Owner: OwnerID(owner), Attempts: attempts, Task: task}, nil
+		for i := 0; i < len(reaped); i += 2 {
+			expired = append(expired, ExpiredLease{ID: TaskID(reaped[i]), Owner: OwnerID(reaped[i+1])})
+		}
+
+		switch status {
+		case "task":
+			if !idRegex.MatchString(id) {
+				q.Done(ctx, vc, TaskID(id)) // release its slot now rather than when its lease expires
+				return "", "", nil, expired, fmt.Errorf("invalid task ID for owner %s: %s", owner, id)
+			}
+			return TaskID(id), OwnerID(owner), task, expired, nil
+		case "none":
+			return "", "", nil, expired, nil
+		case "invalid":
+			return "", "", nil, expired, fmt.Errorf("invalid task payload for owner %s: %s", owner, task)
+		}
+
+		// selected owner turned out to have no queued tasks, so go back around again
 	}
 }
 
@@ -127,44 +139,57 @@ func (q *FairV3) Pop(ctx context.Context, vc valkey.Conn) (*PoppedTask, error) {
 var luaFair3Done string
 var scriptFair3Done = valkey.NewScript(3, luaFair3Done)
 
-// Done marks the passed in task as complete, releasing its lease. Callers must call this for every task they pop in
-// order to maintain fair distribution across owners. Calling it for a task whose lease already expired is a no-op.
-func (q *FairV3) Done(ctx context.Context, vc valkey.Conn, id TaskID) error {
-	_, err := scriptFair3Done.DoContext(ctx, vc, q.activeKey(), q.inflightKey(), q.expiresKey(), string(id))
+// Done marks the given task as complete, releasing its owner's slot. Returns false if the task's lease had already
+// expired, in which case its slot was already released.
+func (q *FairV3) Done(ctx context.Context, vc valkey.Conn, id TaskID) (bool, error) {
+	released, err := valkey.Bool(scriptFair3Done.DoContext(ctx, vc, q.activeKey(), q.leasesKey(), q.expiresKey(), string(id)))
 	if err != nil {
-		return fmt.Errorf("error marking task %s done: %w", id, err)
+		return false, fmt.Errorf("error marking task %s done: %w", id, err)
 	}
-	return nil
+	return released, nil
+}
+
+// Lease returns how long a popped task holds its owner's slot unless extended or marked done
+func (q *FairV3) Lease() time.Duration {
+	return q.lease
 }
 
 //go:embed lua/fair3_extend.lua
 var luaFair3Extend string
 var scriptFair3Extend = valkey.NewScript(2, luaFair3Extend)
 
-// Extend renews the lease on the given in-flight task for the given duration from now. Consumers holding tasks for
-// longer than the queue's lease duration should call this periodically to prevent redelivery. The attempts value
-// from the delivery acts as a fence: if the task's lease already expired and it was redelivered to another consumer,
-// the lease is not extended and false is returned.
-func (q *FairV3) Extend(ctx context.Context, vc valkey.Conn, id TaskID, attempts int, dur time.Duration) (bool, error) {
-	extended, err := valkey.Int(scriptFair3Extend.DoContext(ctx, vc, q.expiresKey(), q.inflightKey(), timeNow().Add(dur).UnixMilli(), string(id), attempts))
+// Extend renews the given task's lease so that a consumer can keep its owner's slot for as long as it's working on it.
+// Returns false if the task's lease had already expired, in which case its slot was already released.
+func (q *FairV3) Extend(ctx context.Context, vc valkey.Conn, id TaskID) (bool, error) {
+	extended, err := valkey.Bool(scriptFair3Extend.DoContext(ctx, vc, q.leasesKey(), q.expiresKey(), string(id), q.lease.Milliseconds()))
 	if err != nil {
-		return false, fmt.Errorf("error extending lease for task %s: %w", id, err)
+		return false, fmt.Errorf("error extending lease of task %s: %w", id, err)
 	}
-	return extended == 1, nil
+	return extended, nil
 }
 
 //go:embed lua/fair3_reconcile.lua
 var luaFair3Reconcile string
 var scriptFair3Reconcile = valkey.NewScript(2, luaFair3Reconcile)
 
-// Reconcile rebuilds the active counts from the in-flight records, healing any drift such as counts left behind by
-// consumer processes which died. Consumers should call this periodically.
-func (q *FairV3) Reconcile(ctx context.Context, vc valkey.Conn) error {
-	_, err := scriptFair3Reconcile.DoContext(ctx, vc, q.activeKey(), q.inflightKey())
+// Reconcile sets owners' active counts to their numbers of leased tasks, correcting any slots held without leases. It
+// must not be used while consumers which pop without leases share the queue, as it would release the slots of tasks
+// they're processing.
+func (q *FairV3) Reconcile(ctx context.Context, vc valkey.Conn) ([]ActiveChange, error) {
+	vals, err := valkey.Values(scriptFair3Reconcile.DoContext(ctx, vc, q.activeKey(), q.leasesKey()))
 	if err != nil {
-		return fmt.Errorf("error reconciling active counts: %w", err)
+		return nil, fmt.Errorf("error reconciling active counts: %w", err)
 	}
-	return nil
+
+	changes := make([]ActiveChange, 0, len(vals)/3)
+	for len(vals) > 0 {
+		var c ActiveChange
+		if vals, err = valkey.Scan(vals, &c.Owner, &c.Old, &c.New); err != nil {
+			return nil, fmt.Errorf("error reading active count changes: %w", err)
+		}
+		changes = append(changes, c)
+	}
+	return changes, nil
 }
 
 // Pause marks the given owner as paused, disabling processing of their tasks
@@ -226,10 +251,11 @@ func (q *FairV3) Size(ctx context.Context, vc valkey.Conn, owner OwnerID) (int, 
 
 //go:embed lua/fair3_dump.lua
 var luaFair3Dump string
-var scriptFair3Dump = valkey.NewScript(5, luaFair3Dump)
+var scriptFair3Dump = valkey.NewScript(4, luaFair3Dump)
 
+// Dump returns the queue's owner sets and leased task counts as JSON
 func (q *FairV3) Dump(ctx context.Context, vc valkey.Conn) ([]byte, error) {
-	dump, err := valkey.Bytes(scriptFair3Dump.DoContext(ctx, vc, q.queuedKey(), q.activeKey(), q.pausedKey(), q.inflightKey(), q.deadKey()))
+	dump, err := valkey.Bytes(scriptFair3Dump.DoContext(ctx, vc, q.queuedKey(), q.activeKey(), q.pausedKey(), q.leasesKey()))
 	if err != nil {
 		return nil, fmt.Errorf("error dumping queue state: %w", err)
 	}
@@ -249,16 +275,12 @@ func (q *FairV3) pausedKey() string {
 	return fmt.Sprintf("{%s}:paused", q.keyBase)
 }
 
-func (q *FairV3) inflightKey() string {
-	return fmt.Sprintf("{%s}:inflight", q.keyBase)
+func (q *FairV3) leasesKey() string {
+	return fmt.Sprintf("{%s}:leases", q.keyBase)
 }
 
 func (q *FairV3) expiresKey() string {
 	return fmt.Sprintf("{%s}:expires", q.keyBase)
-}
-
-func (q *FairV3) deadKey() string {
-	return fmt.Sprintf("{%s}:dead", q.keyBase)
 }
 
 func (q *FairV3) tempKey() string {
