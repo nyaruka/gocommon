@@ -1,3 +1,6 @@
+## v1.102.0 (2026-12-10)
+ * Add ContactsV1 per-contact queues which nudge consumers once per drain
+
 ## v1.101.1 (2026-12-10)
  * Remove FairV2
 
