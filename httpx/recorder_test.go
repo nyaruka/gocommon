@@ -137,3 +137,26 @@ func TestRecorder(t *testing.T) {
 		assert.NotNil(t, trace.EndTime)
 	}
 }
+
+func TestRecorderNothingWritten(t *testing.T) {
+	var trace *httpx.Trace
+	var endErr error
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorder, err := httpx.NewRecorder(r, w, false)
+		require.NoError(t, err)
+
+		endErr = recorder.End()
+		trace = recorder.Trace
+	}))
+	defer server.Close()
+
+	resp, err := http.Get(server.URL)
+	require.NoError(t, err)
+	resp.Body.Close()
+
+	assert.NoError(t, endErr)
+	assert.Equal(t, 200, trace.Response.StatusCode)
+	assert.Equal(t, "HTTP/1.1 200 OK\r\n\r\n", string(trace.ResponseTrace))
+	assert.Equal(t, "", string(trace.ResponseBody))
+}

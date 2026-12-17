@@ -32,6 +32,18 @@ func MarshalMerged(v1 any, v2 any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// an object with no properties (or nil, which marshals to null) has nothing to contribute
+	isEmpty := func(b []byte) bool { return string(b) == "{}" || string(b) == "null" }
+	if isEmpty(b2) {
+		if isEmpty(b1) {
+			return []byte(`{}`), nil
+		}
+		return b1, nil
+	} else if isEmpty(b1) {
+		return b2, nil
+	}
+
 	b := append(b1[0:len(b1)-1], byte(','))
 	b = append(b, b2[1:]...)
 	return b, nil

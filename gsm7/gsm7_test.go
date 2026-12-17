@@ -106,6 +106,11 @@ func TestSegments(t *testing.T) {
 		{fiftyChars + "zZ" + unicode, 1},
 		{fiftyChars + tenChars + unicodeTenChars, 1},
 		{fiftyChars + tenChars + unicodeTenChars + "z", 2},
+		{strings.Repeat("a", 152) + "{" + strings.Repeat("a", 152), 3}, // { can't be split so starts segment 2
+		{strings.Repeat("😀", 35), 1},                                   // 70 UTF-16 units
+		{strings.Repeat("😀", 36), 2},                                   // 72 UTF-16 units
+		{"a" + strings.Repeat("😀", 35), 2},                             // 71 UTF-16 units
+		{strings.Repeat("a", 66) + strings.Repeat("😀", 34), 3},         // pair at boundary goes to next segment
 	}
 
 	for _, tc := range tcs {

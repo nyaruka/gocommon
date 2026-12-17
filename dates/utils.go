@@ -37,7 +37,7 @@ func MonthsBetween(date1 time.Time, date2 time.Time) int {
 
 // DayToUTCRange returns the UTC time range of the given day
 func DayToUTCRange(d time.Time, tz *time.Location) (time.Time, time.Time) {
-	localMidnight := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, d.Location())
-	utcMidnight := localMidnight.In(tz)
-	return utcMidnight, utcMidnight.Add(24 * time.Hour)
+	start := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, d.Location())
+	end := time.Date(d.Year(), d.Month(), d.Day()+1, 0, 0, 0, 0, d.Location()) // not start+24h as DST days are 23 or 25 hours
+	return start.In(tz), end.In(tz)
 }

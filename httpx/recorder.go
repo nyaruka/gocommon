@@ -56,9 +56,15 @@ func NewRecorder(r *http.Request, w http.ResponseWriter, reconstruct bool) (*Rec
 func (r *Recorder) End() error {
 	wrapped := r.ResponseWriter.(middleware.WrapResponseWriter)
 
+	// a handler that writes nothing gets an implicit 200 from net/http
+	status := wrapped.Status()
+	if status == 0 {
+		status = http.StatusOK
+	}
+
 	// build an approximation of headers part
 	responseTrace := &bytes.Buffer{}
-	responseTrace.WriteString(fmt.Sprintf("HTTP/1.1 %d %s\r\n", wrapped.Status(), http.StatusText(wrapped.Status())))
+	responseTrace.WriteString(fmt.Sprintf("HTTP/1.1 %d %s\r\n", status, http.StatusText(status)))
 	r.ResponseWriter.Header().Write(responseTrace)
 	responseTrace.WriteString("\r\n")
 

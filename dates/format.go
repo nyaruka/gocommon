@@ -3,6 +3,7 @@ package dates
 import (
 	"bytes"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -169,10 +170,10 @@ func Format(t time.Time, layout string, locale i18n.Locale, type_ LayoutType) (s
 			}
 		case "15":
 			// go formatting has no way of specifying 24 hour without zero padding
-			// so if user specified a single char, trim off the zero-padding
-			out = t.Format("15")
 			if seq == "t" {
-				out = strings.TrimLeft(out, "0")
+				out = strconv.Itoa(t.Hour())
+			} else {
+				out = t.Format("15")
 			}
 		case "000000000", "000000", "000":
 			// go only formats these after a period

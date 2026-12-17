@@ -3,6 +3,7 @@ package gsm7
 import (
 	"bytes"
 	"strings"
+	"unicode/utf16"
 )
 
 // base gsm7 characters in our normal table
@@ -318,19 +319,23 @@ func Segments(text string) int {
 		single, multi = 160, 153
 	}
 
-	// count the total size, and the segments as if we're multipart - we can't do simple division because multibyte
-	// extended chars may land on a boundary between messages (`{` as character 153 will not fit and force another segment)
+	// count the total size, and the segments as if we're multipart - we can't do simple division because a two unit
+	// char (extended GSM7 or UTF-16 surrogate pair) can't be split, so one landing on a boundary starts a new segment
 	total, size, segments := 0, 0, 1
 	for _, c := range text {
 		n := 1
-		if _, isExtended := extendedGSM7[c]; isExtended && isGSM7 {
-			n = 2
+		if isGSM7 {
+			if _, isExtended := extendedGSM7[c]; isExtended {
+				n = 2
+			}
+		} else {
+			n = utf16.RuneLen(c)
 		}
 		total += n
 		size += n
 
 		if size > multi {
-			size -= multi
+			size = n
 			segments++
 		}
 	}

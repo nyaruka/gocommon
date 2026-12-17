@@ -33,7 +33,9 @@ func TestGetTranslation(t *testing.T) {
 		{"zho-HK", "日", "星期日", "1月", "一月", "上午"},
 		{"zho-SG", "日", "星期日", "一月", "一月", "上午"},
 		{"zho-TW", "日", "週日", " 1月", "一月", "上午"},
-		{"zho", "日", "星期日", "1月", "一月", "上午"}, // backs down to first zh translation
+		{"zho", "日", "星期日", "1月", "一月", "上午"},            // backs down to first zh translation
+		{"xyz", "Sun", "Sunday", "Jan", "January", "AM"}, // no match so falls back to default
+		{"nya-MW", "Sun", "Sunday", "Jan", "January", "AM"},
 	}
 
 	for _, tc := range tests {
