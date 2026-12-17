@@ -104,12 +104,28 @@ func TestScanJSON(t *testing.T) {
 	assert.Equal(t, "a5850c89-dd29-46f6-9de1-d068b3c2db94", f.UUID)
 
 	// can all scan all rows with ScanAllJSON
-	rows = queryRows(`SELECT ROW_TO_JSON(r) FROM (SELECT f.uuid, f.name, f.age FROM foo f) r`)
+	rows = queryRows(`SELECT ROW_TO_JSON(r) FROM (SELECT f.uuid, f.name, f.age FROM foo f ORDER BY id) r`)
 
 	var foos []*foo
 	foos, err = dbutil.ScanAllJSON(rows, foos)
 	assert.NoError(t, err)
-	assert.Len(t, foos, 3)
+	assert.Equal(t, []*foo{
+		{UUID: "11163af6-a2ee-486d-b6dc-984174f10eec", Name: "Bob", Age: 40},
+		{UUID: "57d3f887-9ae1-4292-8fa4-ffc11e31e2f7", Name: "Cathy", Age: 30},
+		{UUID: "a5850c89-dd29-46f6-9de1-d068b3c2db94", Name: "George", Age: -1},
+	}, foos)
+
+	// fields missing from a row's JSON aren't carried over from the previous row
+	rows = queryRows(`SELECT CASE WHEN id = 1 THEN json_build_object('uuid', uuid, 'name', name) ELSE json_build_object('uuid', uuid) END FROM foo ORDER BY id`)
+
+	var foosByVal []foo
+	foosByVal, err = dbutil.ScanAllJSON(rows, foosByVal)
+	assert.NoError(t, err)
+	assert.Equal(t, []foo{
+		{UUID: "11163af6-a2ee-486d-b6dc-984174f10eec", Name: "Bob"},
+		{UUID: "57d3f887-9ae1-4292-8fa4-ffc11e31e2f7"},
+		{UUID: "a5850c89-dd29-46f6-9de1-d068b3c2db94"},
+	}, foosByVal)
 }
 
 func TestScanAllSlice(t *testing.T) {

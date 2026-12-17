@@ -48,9 +48,9 @@ func ScanAndValidateJSON(src Scannable, dest any) error {
 func ScanAllJSON[V any](rows *sql.Rows, s []V) ([]V, error) {
 	defer rows.Close()
 
-	var v V
-
 	for rows.Next() {
+		// fresh each row as unmarshalling into an existing value merges into it, or for pointers and maps, reuses it
+		var v V
 		if err := ScanJSON(rows, &v); err != nil {
 			return nil, err
 		}

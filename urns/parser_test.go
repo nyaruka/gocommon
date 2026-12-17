@@ -19,6 +19,7 @@ func TestParseURNAndBack(t *testing.T) {
 		{input: "scheme:path?query#frag", scheme: "scheme", path: "path", query: "query", fragment: "frag"},
 		{input: "scheme:path?bar=foo&bar=zap#frag", scheme: "scheme", path: "path", query: "bar=foo&bar=zap", fragment: "frag"},
 		{input: "scheme:pa%25th?qu%23ery#fra%3Fg", scheme: "scheme", path: "pa%th", query: "qu#ery", fragment: "fra?g"},
+		{input: "scheme:pa%2523th?qu%253Fery", scheme: "scheme", path: "pa%23th", query: "qu%3Fery"}, // escaped escapes
 
 		{input: "scheme:path:morepath", scheme: "scheme", path: "path:morepath"},
 		{input: "scheme:path:morepath?foo=bar", scheme: "scheme", path: "path:morepath", query: "foo=bar"},
@@ -59,5 +60,14 @@ func TestParseURNAndBack(t *testing.T) {
 			}
 		}
 
+	}
+}
+
+func TestUnescapeIsStable(t *testing.T) {
+	// an escaped escape sequence must only be unescaped once, every time
+	for range 100 {
+		if got := unescape("%2523"); got != "%23" {
+			t.Fatalf("expected %%23, got %s", got)
+		}
 	}
 }
