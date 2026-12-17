@@ -3,6 +3,7 @@ package httpx
 import (
 	"bytes"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/nyaruka/gocommon/stringsx"
@@ -72,6 +73,10 @@ func NewLog(trace *Trace, trimURLTo, trimTracesTo int, redact stringsx.Redactor)
 // replaces any `\u0000` sequences with the given replacement sequence which may be empty.
 // A sequence such as `\\u0000` is preserved as it is an escaped slash followed by the sequence `u0000`
 func ReplaceEscapedNulls(data string, repl string) string {
+	if !strings.Contains(data, `u0000`) {
+		return data
+	}
+
 	return string(nullEscapeRegex.ReplaceAllFunc([]byte(data), func(m []byte) []byte {
 		slashes := bytes.Count(m, []byte(`\`))
 		if slashes%2 == 0 {

@@ -36,34 +36,24 @@ func Bulk(ctx context.Context, client *elasticsearch.TypedClient, items []*Docum
 		return 0, nil, nil
 	}
 
+	external := versiontype.External
+
 	req := client.Bulk()
 	for _, item := range items {
+		var version *int64
+		var versionType *versiontype.VersionType
+		if item.Version > 0 {
+			version, versionType = &item.Version, &external
+		}
+
 		switch item.Action {
 		case ActionDelete:
-			op := types.DeleteOperation{
-				Index_:  &item.Index,
-				Id_:     &item.ID,
-				Routing: &item.Routing,
-			}
-			if item.Version > 0 {
-				op.Version = &item.Version
-				vt := versiontype.External
-				op.VersionType = &vt
-			}
+			op := types.DeleteOperation{Index_: &item.Index, Id_: &item.ID, Routing: &item.Routing, Version: version, VersionType: versionType}
 			if err := req.DeleteOp(op); err != nil {
 				return 0, items, fmt.Errorf("error building bulk delete operation: %w", err)
 			}
 		default: // "" or ActionIndex
-			op := types.IndexOperation{
-				Index_:  &item.Index,
-				Id_:     &item.ID,
-				Routing: &item.Routing,
-			}
-			if item.Version > 0 {
-				op.Version = &item.Version
-				vt := versiontype.External
-				op.VersionType = &vt
-			}
+			op := types.IndexOperation{Index_: &item.Index, Id_: &item.ID, Routing: &item.Routing, Version: version, VersionType: versionType}
 			if err := req.IndexOp(op, item.Body); err != nil {
 				return 0, items, fmt.Errorf("error building bulk index operation: %w", err)
 			}

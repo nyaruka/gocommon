@@ -9,21 +9,18 @@ import (
 
 // IsUniqueViolation returns true if the given error is a violation of unique constraint
 func IsUniqueViolation(err error) bool {
-	var pqErr *pq.Error
-	if errors.As(err, &pqErr) {
-		return pqErr.Code.Name() == "unique_violation"
-	}
-	return false
+	return hasPQCode(err, "unique_violation")
 }
 
 // IsReadOnlyError returns true if the given error is from trying to write in a read-only transaction, which includes
 // any transaction on a server that is read-only
 func IsReadOnlyError(err error) bool {
-	var pqErr *pq.Error
-	if errors.As(err, &pqErr) {
-		return pqErr.Code.Name() == "read_only_sql_transaction"
-	}
-	return false
+	return hasPQCode(err, "read_only_sql_transaction")
+}
+
+func hasPQCode(err error, name string) bool {
+	pqErr, ok := errors.AsType[*pq.Error](err)
+	return ok && pqErr.Code.Name() == name
 }
 
 // QueryError is an error type for failed SQL queries
@@ -70,7 +67,6 @@ func newQueryErrorf(cause error, sql string, sqlArgs []any, message string, msgA
 }
 
 func AsQueryError(err error) *QueryError {
-	var qerr *QueryError
-	errors.As(err, &qerr)
+	qerr, _ := errors.AsType[*QueryError](err)
 	return qerr
 }

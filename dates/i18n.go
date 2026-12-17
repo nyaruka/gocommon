@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"maps"
 	"slices"
+	"sync"
 
 	"github.com/nyaruka/gocommon/i18n"
 	"github.com/nyaruka/gocommon/jsonx"
@@ -28,7 +29,8 @@ var bcp47Matcher *i18n.BCP47Matcher
 var translations map[string]*Translation
 var defaultLocale = "en_US"
 
-func init() {
+// loaded on first use rather than at init so importers that don't format dates don't pay for it
+var loadTranslations = sync.OnceFunc(func() {
 	jsonx.MustUnmarshal(i18nJSON, &translations)
 
 	bcp47Matcher = i18n.NewBCP47Matcher(slices.Collect(maps.Keys(translations))...)
@@ -39,10 +41,12 @@ func init() {
 			trans.AmPm = []string{"AM", "PM"}
 		}
 	}
-}
+})
 
 // GetTranslation gets the best match translation for the given locale
 func GetTranslation(loc i18n.Locale) *Translation {
+	loadTranslations()
+
 	if loc == "" {
 		return translations[defaultLocale]
 	}

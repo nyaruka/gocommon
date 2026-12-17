@@ -30,14 +30,8 @@ func (l Locale) Split() (Language, Country) {
 		return NilLanguage, NilCountry
 	}
 
-	parts := strings.SplitN(string(l), "-", 2)
-	lang := Language(parts[0])
-	country := NilCountry
-	if len(parts) > 1 {
-		country = Country(parts[1])
-	}
-
-	return lang, country
+	lang, country, _ := strings.Cut(string(l), "-")
+	return Language(lang), Country(country)
 }
 
 func (l Locale) tag() language.Tag {

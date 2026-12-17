@@ -221,12 +221,11 @@ func init() {
 // IsValid returns whether the passed in string is made up of entirely GSM7 characters
 func IsValid(text string) bool {
 	for _, r := range text {
-		_, present := baseGSM7[r]
-		if !present {
-			_, present = extendedGSM7[r]
-			if !present {
-				return false
-			}
+		if _, ok := baseGSM7[r]; ok {
+			continue
+		}
+		if _, ok := extendedGSM7[r]; !ok {
+			return false
 		}
 	}
 	return true
@@ -235,40 +234,38 @@ func IsValid(text string) bool {
 // ReplaceSubstitutions replaces all the non-GSM7 characters that have valid substitutions
 // with their GSM7 versions
 func ReplaceSubstitutions(text string) string {
-	output := bytes.Buffer{}
-	for _, r := range text {
-		replacement, present := gsm7Replacements[r]
-		if present {
-			output.WriteRune(replacement)
-		} else {
-			output.WriteRune(r)
+	return strings.Map(func(r rune) rune {
+		if replacement, ok := gsm7Replacements[r]; ok {
+			return replacement
 		}
-	}
-	return output.String()
+		return r
+	}, text)
 }
 
 // Encode encodes the given UTF-8 text into a string composed of GSM7 bytes. Each 7 bit
 // GSM7 char is encoded in a single byte
 func Encode(str string) []byte {
 	buffer := bytes.Buffer{}
+	buffer.Grow(len(str))
 	for _, r := range str {
 		i, found := baseGSM7[r]
 
 		// valid GSM7 base set, output it plainly
 		if found {
-			buffer.Write([]byte{i})
+			buffer.WriteByte(i)
 			continue
 		}
 
 		// extended character, output escape then our index
 		i, found = extendedGSM7[r]
 		if found {
-			buffer.Write([]byte{esc, i})
+			buffer.WriteByte(esc)
+			buffer.WriteByte(i)
 			continue
 		}
 
 		// hrmm, this isn't valid GSM7, output ?
-		buffer.Write([]byte{unknown})
+		buffer.WriteByte(unknown)
 	}
 	return buffer.Bytes()
 }
@@ -316,58 +313,30 @@ func Segments(text string) int {
 	// are we ucs2?
 	isGSM7 := IsValid(text)
 
-	// first figure out if we are multipart
-	isMultipart := false
-	size := 0
+	single, multi := 70, 67
+	if isGSM7 {
+		single, multi = 160, 153
+	}
 
+	// count the total size, and the segments as if we're multipart - we can't do simple division because multibyte
+	// extended chars may land on a boundary between messages (`{` as character 153 will not fit and force another segment)
+	total, size, segments := 0, 0, 1
 	for _, c := range text {
-		_, isExtended := extendedGSM7[c]
-		if isExtended && isGSM7 {
-			size += 2
-		} else {
-			size++
+		n := 1
+		if _, isExtended := extendedGSM7[c]; isExtended && isGSM7 {
+			n = 2
 		}
+		total += n
+		size += n
 
-		if !isGSM7 && size > 70 {
-			isMultipart = true
-			break
-		}
-
-		if isGSM7 && size > 160 {
-			isMultipart = true
-			break
+		if size > multi {
+			size -= multi
+			segments++
 		}
 	}
 
-	// we aren't multipart, so just return a single segment
-	if !isMultipart {
+	if total <= single {
 		return 1
 	}
-
-	// our current segment count
-	segments := 1
-	size = 0
-
-	// calculate our total number of segments, we can't do simple division because multibyte extended chars
-	// may land on a boundary between messages (`{` as character 153 will not fit and force another segment)
-	for _, c := range text {
-		_, isExtended := extendedGSM7[c]
-		if isExtended && isGSM7 {
-			size += 2
-		} else {
-			size++
-		}
-
-		if isGSM7 && size > 153 {
-			size -= 153
-			segments++
-		}
-
-		if !isGSM7 && size > 67 {
-			size -= 67
-			segments++
-		}
-	}
-
 	return segments
 }

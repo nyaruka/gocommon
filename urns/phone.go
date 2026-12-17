@@ -36,12 +36,7 @@ func ParseNumber(raw string, country i18n.Country, allowShort, allowSenderID boo
 		raw = "+" + raw
 	}
 
-	number, err := parsePossibleNumber(raw, country, allowShort, allowSenderID)
-	if err != nil {
-		return "", err
-	}
-
-	return number, nil
+	return parsePossibleNumber(raw, country, allowShort, allowSenderID)
 }
 
 // tries to extract a valid phone number or shortcode from the given string
@@ -54,21 +49,16 @@ func parsePossibleNumber(input string, country i18n.Country, allowShort, allowSe
 
 	// check to see if we have a possible number
 	if err == nil {
-		if phonenumbers.IsPossibleNumberWithReason(parsed) == phonenumbers.IS_POSSIBLE {
-			if e164, ok := formatE164(parsed); ok {
-				return e164, nil
-			}
+		if e164, ok := formatE164(parsed); ok {
+			return e164, nil
 		}
 	}
 
 	// if we're sufficiently long and don't start with a 0, try adding a + prefix and re-parsing
 	if len(input) >= 11 && !strings.HasPrefix(input, "0") {
-		parsedWithPlus, err := phonenumbers.Parse("+"+input, string(country))
-		if err == nil {
-			if phonenumbers.IsPossibleNumberWithReason(parsedWithPlus) == phonenumbers.IS_POSSIBLE {
-				if e164, ok := formatE164(parsedWithPlus); ok {
-					return e164, nil
-				}
+		if parsedWithPlus, err := phonenumbers.Parse("+"+input, string(country)); err == nil {
+			if e164, ok := formatE164(parsedWithPlus); ok {
+				return e164, nil
 			}
 		}
 	}
@@ -94,11 +84,15 @@ func parsePossibleNumber(input string, country i18n.Country, allowShort, allowSe
 	return "", ErrNotNumber
 }
 
-// formats a number as E164, re-parsing the result to check it's stable (i.e. re-parses to itself), because numbers
-// with leading zeros in their national significant number can format to an E164 form that re-parses differently,
-// e.g. +82011290 re-parses with the 0 stripped as a national prefix, giving +8211290. Numbers that don't stabilize
-// within a few attempts are rejected.
+// formats a possible number as E164, re-parsing the result to check it's stable (i.e. re-parses to itself), because
+// numbers with leading zeros in their national significant number can format to an E164 form that re-parses
+// differently, e.g. +82011290 re-parses with the 0 stripped as a national prefix, giving +8211290. Numbers that aren't
+// possible or don't stabilize within a few attempts are rejected.
 func formatE164(parsed *phonenumbers.PhoneNumber) (string, bool) {
+	if phonenumbers.IsPossibleNumberWithReason(parsed) != phonenumbers.IS_POSSIBLE {
+		return "", false
+	}
+
 	e164 := phonenumbers.Format(parsed, phonenumbers.E164)
 
 	for range 3 {

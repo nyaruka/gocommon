@@ -30,7 +30,7 @@ type Trace struct {
 
 func (t *Trace) String() string {
 	b := &strings.Builder{}
-	b.WriteString(fmt.Sprintf(">>>>>>>> %s %s\n", t.Request.Method, t.Request.URL))
+	fmt.Fprintf(b, ">>>>>>>> %s %s\n", t.Request.Method, t.Request.URL)
 	b.WriteString(string(t.RequestTrace))
 	b.WriteString("\n<<<<<<<<\n")
 	b.WriteString(string(t.ResponseTrace))
@@ -58,18 +58,10 @@ func (t *Trace) ResponseSize() int {
 // SanitizedRequest returns a valid UTF-8 string version of the request, substituting the body with a placeholder
 // if it isn't valid UTF-8. It also strips any NULL characters as not all external dependencies can handle those.
 func (t *Trace) SanitizedRequest(placeholder string) string {
-	// split request trace into headers and body
-	var headers, body []byte
-	parts := bytes.SplitN(t.RequestTrace, []byte("\r\n\r\n"), 2)
-	headers = append(parts[0], []byte("\r\n\r\n")...)
+	sep := []byte("\r\n\r\n")
+	headers, body, _ := bytes.Cut(t.RequestTrace, sep)
 
-	if len(parts) > 1 {
-		body = parts[1]
-	} else {
-		body = nil
-	}
-
-	return santizedTrace(headers, body, placeholder)
+	return santizedTrace(slices.Concat(headers, sep), body, placeholder)
 }
 
 // SanitizedResponse returns a valid UTF-8 string version of the response, substituting the body with a placeholder
@@ -79,7 +71,8 @@ func (t *Trace) SanitizedResponse(placeholder string) string {
 }
 
 func santizedTrace(header []byte, body []byte, bodyPlaceHolder string) string {
-	b := &bytes.Buffer{}
+	b := &strings.Builder{}
+	b.Grow(len(header) + len(body))
 
 	// ensure headers section is valid
 	b.Write(replaceNullChars(bytes.ToValidUTF8(header, []byte(`�`))))
@@ -88,13 +81,16 @@ func santizedTrace(header []byte, body []byte, bodyPlaceHolder string) string {
 	if utf8.Valid(body) {
 		b.Write(replaceNullChars(body))
 	} else {
-		b.Write([]byte(bodyPlaceHolder))
+		b.WriteString(bodyPlaceHolder)
 	}
 
 	return b.String()
 }
 
 func replaceNullChars(b []byte) []byte {
+	if bytes.IndexByte(b, 0) < 0 {
+		return b
+	}
 	return bytes.ReplaceAll(b, []byte{0}, []byte(`�`))
 }
 

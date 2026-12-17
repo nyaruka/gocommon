@@ -3,7 +3,6 @@
 package dyntest
 
 import (
-	"io"
 	"os"
 	"strings"
 	"testing"
@@ -21,11 +20,7 @@ func CreateTables(t *testing.T, c *dynamodb.Client, path string, delExisting boo
 	t.Helper()
 	ctx := t.Context()
 
-	tablesFile, err := os.Open(path)
-	require.NoError(t, err)
-	defer tablesFile.Close()
-
-	tablesJSON, err := io.ReadAll(tablesFile)
+	tablesJSON, err := os.ReadFile(path)
 	require.NoError(t, err)
 
 	inputs := []*dynamodb.CreateTableInput{}

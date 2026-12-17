@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
-	"sort"
+	"slices"
 	"testing"
 
 	"github.com/nyaruka/gocommon/dbutil"
@@ -80,31 +80,21 @@ func (a *Assert) actual(ctx context.Context, db *sqlx.DB) (*Assert, error) {
 		}
 		actual.Map = normalizeMap(val)
 
-	} else if a.List != nil {
+	} else if a.List != nil || a.Set != nil {
 		rows, err := db.QueryContext(ctx, a.Query, a.Args...)
 		if err != nil {
 			return nil, err
 		}
 
-		val := make([]any, 0, 10)
-		val, err = dbutil.ScanAllSlice(rows, val)
+		val, err := dbutil.ScanAllSlice(rows, make([]any, 0, 10))
 		if err != nil {
 			return nil, err
 		}
-		actual.List = normalizeList(val)
-
-	} else if a.Set != nil {
-		rows, err := db.QueryContext(ctx, a.Query, a.Args...)
-		if err != nil {
-			return nil, err
+		if a.List != nil {
+			actual.List = normalizeList(val)
+		} else {
+			actual.Set = normalizeSet(val)
 		}
-
-		val := make([]any, 0, 10)
-		val, err = dbutil.ScanAllSlice(rows, val)
-		if err != nil {
-			return nil, err
-		}
-		actual.Set = normalizeSet(val)
 
 	} else {
 		var val any
@@ -183,8 +173,8 @@ func normalizeSet(s []any) []any {
 	norm := normalizeList(s)
 
 	// sort by JSON representation for deterministic ordering
-	sort.Slice(norm, func(i, j int) bool {
-		return bytes.Compare(jsonx.MustMarshal(norm[i]), jsonx.MustMarshal(norm[j])) < 0
+	slices.SortFunc(norm, func(a, b any) int {
+		return bytes.Compare(jsonx.MustMarshal(a), jsonx.MustMarshal(b))
 	})
 
 	return norm

@@ -3,7 +3,6 @@ package centrifugo
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"sync"
 )
@@ -37,9 +36,9 @@ func (c *MockClient) Publish(ctx context.Context, pubs ...*Publication) error {
 	// marshal everything before recording anything - like the real client, a batch with a marshal error sends nothing
 	recorded := make([]*Publication, len(pubs))
 	for i, p := range pubs {
-		data, err := json.Marshal(p.Data)
+		data, err := p.marshalData()
 		if err != nil {
-			return fmt.Errorf("error marshaling data for channel %s: %w", p.Channel, err)
+			return err
 		}
 		recorded[i] = &Publication{Channel: p.Channel, Data: json.RawMessage(data)}
 	}

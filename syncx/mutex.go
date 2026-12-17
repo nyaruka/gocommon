@@ -24,7 +24,11 @@ func (m *KeyMutex) Lock(key string) func() {
 }
 
 func (m *KeyMutex) lock(k any) func() {
-	value, _ := m.mutexes.LoadOrStore(k, &sync.Mutex{})
+	// try Load first to avoid allocating a mutex when the key already has one
+	value, ok := m.mutexes.Load(k)
+	if !ok {
+		value, _ = m.mutexes.LoadOrStore(k, &sync.Mutex{})
+	}
 	mtx := value.(*sync.Mutex)
 	mtx.Lock()
 
@@ -56,9 +60,8 @@ func (m *HashMutex) Lock(key string) func() {
 
 // hashes and reduces the given string to an integer with the given number of bits
 func hashToBits(s string, bits int) uint32 {
-	h := md5.New()
-	h.Write([]byte(s))
-	n := binary.BigEndian.Uint32(h.Sum(nil)[0:4])
+	sum := md5.Sum([]byte(s))
+	n := binary.BigEndian.Uint32(sum[:4])
 	shift := uint32(32 - bits)
 	return (n << shift) >> shift
 }

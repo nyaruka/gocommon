@@ -161,9 +161,7 @@ func (q *MsgsV2) Size(ctx context.Context, vc valkey.Conn) (high, bulk, requeued
 		if err != nil {
 			return 0, 0, 0, err
 		}
-		for _, m := range members {
-			owners = append(owners, OwnerID(m))
-		}
+		owners = append(owners, toOwnerIDs(members)...)
 	}
 
 	// counted in a transaction so that a reply error, e.g. WRONGTYPE, doesn't leave other replies unread on vc
