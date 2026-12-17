@@ -19,6 +19,14 @@ type Publication struct {
 	Data    any    `json:"data"`
 }
 
+func (p *Publication) marshalData() ([]byte, error) {
+	data, err := json.Marshal(p.Data)
+	if err != nil {
+		return nil, fmt.Errorf("error marshaling data for channel %s: %w", p.Channel, err)
+	}
+	return data, nil
+}
+
 // Client is the interface for Centrifugo API clients, real and mock.
 type Client interface {
 	// Publish sends the given publishes to the server as a single pipelined request. If an individual publish is
@@ -45,9 +53,9 @@ func (c *client) Publish(ctx context.Context, pubs ...*Publication) error {
 
 	pipe := c.gc.Pipe()
 	for _, p := range pubs {
-		data, err := json.Marshal(p.Data)
+		data, err := p.marshalData()
 		if err != nil {
-			return fmt.Errorf("error marshaling data for channel %s: %w", p.Channel, err)
+			return err
 		}
 		if err := pipe.AddPublish(p.Channel, data); err != nil {
 			return fmt.Errorf("error adding publish for channel %s: %w", p.Channel, err)

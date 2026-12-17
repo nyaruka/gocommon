@@ -104,7 +104,8 @@ func (u URN) Validate() error {
 		return fmt.Errorf("scheme or path cannot be empty")
 	}
 
-	if !IsValidScheme(scheme) {
+	s, ok := schemeByPrefix[scheme]
+	if !ok {
 		return fmt.Errorf("unknown URN scheme")
 	}
 
@@ -113,7 +114,6 @@ func (u URN) Validate() error {
 		return fmt.Errorf("path component too long")
 	}
 
-	s := schemeByPrefix[scheme]
 	if s.Validate != nil && !s.Validate(path) {
 		return fmt.Errorf("invalid path component")
 	}

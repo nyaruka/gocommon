@@ -1,7 +1,6 @@
 package stringsx
 
 import (
-	"sort"
 	"strings"
 )
 
@@ -28,20 +27,14 @@ func GlobMatch(s, pattern string) bool {
 
 // GlobSelect returns the most specific matching pattern from the given set.
 func GlobSelect(s string, patterns ...string) string {
-	matching := make([]string, 0, len(patterns))
+	// the first of the longest matching patterns excluding * chars
+	best, bestLen := "", -1
 	for _, p := range patterns {
 		if GlobMatch(s, p) {
-			matching = append(matching, p)
+			if l := len(strings.Trim(p, "*")); l > bestLen {
+				best, bestLen = p, l
+			}
 		}
 	}
-
-	if len(matching) == 0 {
-		return ""
-	}
-
-	// return the longest pattern excluding * chars
-	sort.SliceStable(matching, func(i, j int) bool {
-		return len(strings.Trim(matching[i], "*")) > len(strings.Trim(matching[j], "*"))
-	})
-	return matching[0]
+	return best
 }

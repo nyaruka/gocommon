@@ -111,14 +111,7 @@ func batchGetItem(ctx context.Context, c *dynamodb.Client, table string, keys []
 		return nil, nil, fmt.Errorf("error batch getting items from table %s: %w", table, err)
 	}
 
-	items := resp.Responses[table]
-
-	var unprocessed []map[string]types.AttributeValue
-	if unprocessedKeys, exists := resp.UnprocessedKeys[table]; exists {
-		unprocessed = unprocessedKeys.Keys
-	}
-
-	return items, unprocessed, nil
+	return resp.Responses[table], resp.UnprocessedKeys[table].Keys, nil
 }
 
 // performs a mix of puts and deletes against the table (max 25 requests, no two requests for the same key)

@@ -25,25 +25,18 @@ func NewMessage(recipients []string, subject, text, html string) *Message {
 
 // Send an email using SMTP
 func Send(ctx context.Context, c *Client, m *Message, retries *RetryConfig) error {
-	var err error
-	retry := 0
-
-	for {
-		err = currentSender.Send(ctx, c, m)
-
-		if err != nil && retries != nil && retry < retries.MaxRetries() && retries.ShouldRetry(err) {
-			select {
-			case <-time.After(retries.Backoff(retry)):
-				retry++
-				continue
-			case <-ctx.Done():
-				return err
-			}
+	for retry := 0; ; retry++ {
+		err := currentSender.Send(ctx, c, m)
+		if err == nil || retries == nil || retry >= retries.MaxRetries() || !retries.ShouldRetry(err) {
+			return err
 		}
-		break
-	}
 
-	return err
+		select {
+		case <-time.After(retries.Backoff(retry)):
+		case <-ctx.Done():
+			return err
+		}
+	}
 }
 
 // Sender is anything that can send an email

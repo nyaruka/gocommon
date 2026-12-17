@@ -1,7 +1,6 @@
 package queues
 
 import (
-	"regexp"
 	"time"
 	"uuid"
 )
@@ -22,4 +21,10 @@ func defaultNewTaskID() TaskID {
 // timeNow can be overridden in tests to control lease expiry
 var timeNow func() time.Time = time.Now
 
-var idRegex = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-7][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+func toOwnerIDs(strs []string) []OwnerID {
+	owners := make([]OwnerID, len(strs))
+	for i, s := range strs {
+		owners[i] = OwnerID(s)
+	}
+	return owners
+}

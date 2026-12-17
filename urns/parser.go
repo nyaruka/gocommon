@@ -42,33 +42,25 @@ const (
 func parseURN(urn string) (*parsedURN, error) {
 	state := stateScheme
 
-	buffers := map[int]*strings.Builder{
-		stateScheme:   {},
-		statePath:     {},
-		stateQuery:    {},
-		stateFragment: {},
-	}
+	var buffers [4]strings.Builder
 
 	for _, c := range urn {
-		if c == ':' {
-			if state == stateScheme {
-				state = statePath
-				continue
-			}
-		} else if c == '?' {
-			if state == statePath {
-				state = stateQuery
-				continue
-			} else {
+		switch {
+		case c == ':' && state == stateScheme:
+			state = statePath
+			continue
+		case c == '?':
+			if state != statePath {
 				return nil, fmt.Errorf("query component can only come after path component")
 			}
-		} else if c == '#' {
-			if state == statePath || state == stateQuery {
-				state = stateFragment
-				continue
-			} else {
+			state = stateQuery
+			continue
+		case c == '#':
+			if state != statePath && state != stateQuery {
 				return nil, fmt.Errorf("fragment component can only come after path or query components")
 			}
+			state = stateFragment
+			continue
 		}
 
 		buffers[state].WriteRune(c)
@@ -90,6 +82,10 @@ func parseURN(urn string) (*parsedURN, error) {
 }
 
 func escape(s string) string {
+	if !strings.ContainsAny(s, "#%?") {
+		return s
+	}
+
 	b := strings.Builder{}
 	for _, c := range s {
 		esc, isEsc := escapes[c]

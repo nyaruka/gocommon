@@ -86,6 +86,13 @@ func (s *Service) GetObject(ctx context.Context, bucket, key string) (string, []
 
 // PutObject is a convenience method to put the given object and return its publicly accessible URL
 func (s *Service) PutObject(ctx context.Context, bucket, key string, contentType string, body []byte, acl types.ObjectCannedACL) (string, error) {
+	if err := s.put(ctx, bucket, key, contentType, body, acl); err != nil {
+		return "", fmt.Errorf("error putting S3 object: %w", err)
+	}
+	return s.urler(bucket, key), nil
+}
+
+func (s *Service) put(ctx context.Context, bucket, key string, contentType string, body []byte, acl types.ObjectCannedACL) error {
 	_, err := s.Client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:      aws.String(bucket),
 		Body:        bytes.NewReader(body),
@@ -93,10 +100,7 @@ func (s *Service) PutObject(ctx context.Context, bucket, key string, contentType
 		ContentType: aws.String(contentType),
 		ACL:         acl,
 	})
-	if err != nil {
-		return "", fmt.Errorf("error putting S3 object: %w", err)
-	}
-	return s.urler(bucket, key), nil
+	return err
 }
 
 // Upload is our type for a file in a batch upload
@@ -116,14 +120,13 @@ type Upload struct {
 // Writes will be retried up to three times automatically.
 func (s *Service) BatchPut(ctx context.Context, us []*Upload, workers int) error {
 	uploads := make(chan *Upload, len(us))
-	errors := make(chan error, len(us))
+	errs := make(chan error, len(us))
 	stop := make(chan bool)
 	wg := &sync.WaitGroup{}
 
 	// start our workers
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go s.batchWorker(ctx, uploads, errors, stop, wg)
+	for range workers {
+		wg.Go(func() { s.batchWorker(ctx, uploads, errs, stop) })
 	}
 
 	// add all our uploads to our work queue
@@ -133,9 +136,8 @@ func (s *Service) BatchPut(ctx context.Context, us []*Upload, workers int) error
 
 	// read all our errors out, we'll stop everything if we encounter one
 	var err error
-	for i := 0; i < len(us); i++ {
-		e := <-errors
-		if e != nil {
+	for range len(us) {
+		if e := <-errs; e != nil {
 			err = e
 			break
 		}
@@ -150,26 +152,17 @@ func (s *Service) BatchPut(ctx context.Context, us []*Upload, workers int) error
 	return err
 }
 
-func (s *Service) batchWorker(ctx context.Context, uploads chan *Upload, errors chan error, stop chan bool, wg *sync.WaitGroup) {
-	defer wg.Done()
-
+func (s *Service) batchWorker(ctx context.Context, uploads chan *Upload, errs chan error, stop chan bool) {
 	for {
 		select {
 		case u := <-uploads:
 			var err error
-			for tries := 0; tries < 3; tries++ {
+			for range 3 {
 				// we use a short timeout per request, better to retry than wait on a stalled connection and waste all our time
 				// TODO: validate choice of 15 seconds against real world performance
 				uctx, cancel := context.WithTimeout(ctx, time.Second*15)
-				defer cancel()
-
-				_, err = s.Client.PutObject(uctx, &s3.PutObjectInput{
-					Bucket:      aws.String(u.Bucket),
-					Body:        bytes.NewReader(u.Body),
-					Key:         aws.String(u.Key),
-					ContentType: aws.String(u.ContentType),
-					ACL:         u.ACL,
-				})
+				err = s.put(uctx, u.Bucket, u.Key, u.ContentType, u.Body, u.ACL)
+				cancel()
 
 				if err == nil {
 					break
@@ -182,7 +175,7 @@ func (s *Service) batchWorker(ctx context.Context, uploads chan *Upload, errors 
 				u.Error = err
 			}
 
-			errors <- err
+			errs <- err
 
 		case <-stop:
 			return

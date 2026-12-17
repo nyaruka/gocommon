@@ -8,6 +8,7 @@ import (
 	"time"
 
 	valkey "github.com/gomodule/redigo/redis"
+	"github.com/nyaruka/gocommon/uuids"
 )
 
 // FairV3 implements a fair queue where tasks are distributed evenly across owners, each of which can only have a
@@ -126,7 +127,7 @@ func (q *FairV3) Pop(ctx context.Context, vc valkey.Conn) (TaskID, OwnerID, []by
 
 		switch status {
 		case "task":
-			if !idRegex.MatchString(id) {
+			if !uuids.Is(id) {
 				q.Done(ctx, vc, TaskID(id)) // release its slot now rather than when its lease expires
 				return "", "", nil, expired, fmt.Errorf("invalid task ID for owner %s: %s", owner, id)
 			}
@@ -216,13 +217,7 @@ func (q *FairV3) Paused(ctx context.Context, vc valkey.Conn) ([]OwnerID, error) 
 	if err != nil {
 		return nil, err
 	}
-
-	owners := make([]OwnerID, len(strs))
-	for i, str := range strs {
-		owners[i] = OwnerID(str)
-	}
-
-	return owners, nil
+	return toOwnerIDs(strs), nil
 }
 
 // Queued returns the list of owners with queued tasks
@@ -231,13 +226,7 @@ func (q *FairV3) Queued(ctx context.Context, vc valkey.Conn) ([]OwnerID, error) 
 	if err != nil {
 		return nil, err
 	}
-
-	owners := make([]OwnerID, len(strs))
-	for i, str := range strs {
-		owners[i] = OwnerID(str)
-	}
-
-	return owners, nil
+	return toOwnerIDs(strs), nil
 }
 
 // Size returns the number of queued tasks for the given owner

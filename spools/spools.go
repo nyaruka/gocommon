@@ -106,16 +106,9 @@ func (s *Spool[T]) Start() error {
 	probe.Close()
 	os.Remove(probe.Name())
 
-	// enumerate existing files to get current size
-	files, err := s.enumerateFiles()
-	if err != nil {
+	if err := s.recount(); err != nil {
 		return err
 	}
-	total := 0
-	for _, file := range files {
-		total += file.count
-	}
-	s.size.Store(int64(total))
 
 	// warn about files we don't recognize (e.g. written by an older version, or previously quarantined as corrupt)
 	// as they will never be flushed or counted
@@ -278,16 +271,23 @@ func (s *Spool[T]) flushAll() error {
 	s.sizeMu.Lock()
 	defer s.sizeMu.Unlock()
 
-	files, err = s.enumerateFiles()
-	if err != nil {
+	if err := s.recount(); err != nil {
 		return fmt.Errorf("error enumerating files after flush: %w", err)
+	}
+	return nil
+}
+
+// recount sets the size from the item counts of the files on disk
+func (s *Spool[T]) recount() error {
+	files, err := s.enumerateFiles()
+	if err != nil {
+		return err
 	}
 	total := 0
 	for _, file := range files {
 		total += file.count
 	}
 	s.size.Store(int64(total))
-
 	return nil
 }
 
@@ -325,13 +325,12 @@ func (s *Spool[T]) enumerateFiles() ([]spooledFile, error) {
 		return nil, fmt.Errorf("error listing spool directory %s: %w", s.directory, err)
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() {
-			matches := spooledFileRegex.FindStringSubmatch(entry.Name())
-			if len(matches) == 2 {
-				path := filepath.Join(s.directory, entry.Name())
-				count, _ := strconv.Atoi(matches[1])
-				files = append(files, spooledFile{path: path, count: count})
-			}
+		if entry.IsDir() {
+			continue
+		}
+		if matches := spooledFileRegex.FindStringSubmatch(entry.Name()); len(matches) == 2 {
+			count, _ := strconv.Atoi(matches[1])
+			files = append(files, spooledFile{path: filepath.Join(s.directory, entry.Name()), count: count})
 		}
 	}
 	return files, nil

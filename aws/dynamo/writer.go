@@ -16,16 +16,8 @@ import (
 )
 
 type writable struct {
-	key    Key
-	attrs  map[string]types.AttributeValue // item attrs for a put, key attrs for a delete
-	delete bool
-}
-
-func (w *writable) request() types.WriteRequest {
-	if w.delete {
-		return types.WriteRequest{DeleteRequest: &types.DeleteRequest{Key: w.attrs}}
-	}
-	return types.WriteRequest{PutRequest: &types.PutRequest{Item: w.attrs}}
+	key Key
+	req types.WriteRequest
 }
 
 // Writer provides buffered writes to a DynamoDB table using a batcher. If writes fail, they are added to the given
@@ -72,7 +64,7 @@ func (w *Writer) Queue(i ItemMarshaler) (int, error) {
 		return 0, fmt.Errorf("error marshaling attribute values: %w", err)
 	}
 
-	return w.batcher.Queue(&writable{key: item.Key, attrs: attrs}), nil
+	return w.batcher.Queue(&writable{key: item.Key, req: types.WriteRequest{PutRequest: &types.PutRequest{Item: attrs}}}), nil
 }
 
 // QueueDelete queues a delete of the item with the given key and will block if the buffer is full.
@@ -83,7 +75,7 @@ func (w *Writer) QueueDelete(key Key) (int, error) {
 		return 0, fmt.Errorf("error marshaling key: %w", err)
 	}
 
-	return w.batcher.Queue(&writable{key: key, attrs: attrs, delete: true}), nil
+	return w.batcher.Queue(&writable{key: key, req: types.WriteRequest{DeleteRequest: &types.DeleteRequest{Key: attrs}}}), nil
 }
 
 // Stop stops the writer and flushes any remaining items
@@ -122,7 +114,7 @@ func (w *Writer) flush(batch []*writable) {
 
 	requests := make([]types.WriteRequest, len(items))
 	for i, item := range items {
-		requests[i] = item.request()
+		requests[i] = item.req
 	}
 
 	unprocessed, err := batchWriteItem(ctx, w.client, w.table, requests)
@@ -145,19 +137,17 @@ func (w *Writer) flush(batch []*writable) {
 }
 
 func (w *Writer) dedupe(batch []*writable) []*writable {
-	seen := make(map[string]bool, len(batch))
+	seen := make(map[Key]bool, len(batch))
 	out := make([]*writable, 0, len(batch))
 
 	// iterate from end to start so we prefer the latest operation for a given key
 	for i := len(batch) - 1; i >= 0; i-- {
 		item := batch[i]
-		key := item.key.String()
-
-		if _, ok := seen[key]; ok {
+		if seen[item.key] {
 			continue
 		}
 
-		seen[key] = true
+		seen[item.key] = true
 		out = append(out, item)
 	}
 
