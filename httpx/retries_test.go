@@ -44,6 +44,11 @@ func TestNewExponentialRetries(t *testing.T) {
 	assert.Equal(t, 16*time.Second, retries.Backoff(3))
 	assert.Panics(t, func() { retries.Backoff(4) })
 
+	// zero retries or zero backoffs are allowed
+	assert.Equal(t, 0, httpx.NewExponentialRetries(time.Second, 0, 0.5).MaxRetries())
+	assert.Equal(t, time.Duration(0), httpx.NewExponentialRetries(0, 2, 0.5).Backoff(1))
+	assert.Equal(t, time.Duration(0), httpx.NewFixedRetries(0).Backoff(0))
+
 	// test backoffs with 5% jitter
 	retries.Jitter = 0.05
 

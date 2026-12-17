@@ -39,13 +39,15 @@ func (s *Service) Send(ctx context.Context, data ...types.MetricDatum) error {
 }
 
 func (s *Service) prepare(data []types.MetricDatum) *cloudwatch.PutMetricDataInput {
-	// add deployment as the first dimension to all metrics
-	for i := range data {
-		data[i].Dimensions = append([]types.Dimension{{Name: aws.String("Deployment"), Value: aws.String(s.deployment)}}, data[i].Dimensions...)
+	// add deployment as the first dimension to all metrics, copying so the caller's data isn't modified
+	prepared := make([]types.MetricDatum, len(data))
+	for i, d := range data {
+		d.Dimensions = append([]types.Dimension{{Name: aws.String("Deployment"), Value: aws.String(s.deployment)}}, d.Dimensions...)
+		prepared[i] = d
 	}
 
 	return &cloudwatch.PutMetricDataInput{
 		Namespace:  aws.String(s.namespace),
-		MetricData: data,
+		MetricData: prepared,
 	}
 }

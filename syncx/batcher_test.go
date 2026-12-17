@@ -73,6 +73,8 @@ func TestBatcher(t *testing.T) {
 
 	assert.Equal(t, [][]int{{1, 2}, {3, 4}, {5}, {6, 7}, {8}, {9, 10}, {11}}, batches())
 
+	b.Flush() // stopping flushed so this is a noop rather than blocking forever
+
 	// panic if you try to queue to a stopped batcher
 	assert.Panics(t, func() {
 		b.Queue(100)

@@ -68,4 +68,16 @@ func TestDayToUTCRange(t *testing.T) {
 	start, end := dates.DayToUTCRange(time.Date(2019, 7, 19, 9, 41, 0, 0, ec), time.UTC)
 	assert.Equal(t, time.Date(2019, 7, 19, 5, 0, 0, 0, time.UTC), start)
 	assert.Equal(t, time.Date(2019, 7, 20, 5, 0, 0, 0, time.UTC), end)
+
+	// DST transitions make for 23 and 25 hour days
+	ny, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+
+	start, end = dates.DayToUTCRange(time.Date(2019, 3, 10, 12, 0, 0, 0, ny), time.UTC)
+	assert.Equal(t, time.Date(2019, 3, 10, 5, 0, 0, 0, time.UTC), start)
+	assert.Equal(t, time.Date(2019, 3, 11, 4, 0, 0, 0, time.UTC), end)
+
+	start, end = dates.DayToUTCRange(time.Date(2019, 11, 3, 12, 0, 0, 0, ny), time.UTC)
+	assert.Equal(t, time.Date(2019, 11, 3, 4, 0, 0, 0, time.UTC), start)
+	assert.Equal(t, time.Date(2019, 11, 4, 5, 0, 0, 0, time.UTC), end)
 }

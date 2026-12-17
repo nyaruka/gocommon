@@ -75,6 +75,7 @@ func (s *Service) GetObject(ctx context.Context, bucket, key string) (string, []
 	if err != nil {
 		return "", nil, fmt.Errorf("error getting S3 object: %w", err)
 	}
+	defer out.Body.Close()
 
 	body, err := io.ReadAll(out.Body)
 	if err != nil {

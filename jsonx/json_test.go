@@ -46,6 +46,19 @@ func TestMarshaling(t *testing.T) {
 	j, err = jsonx.MarshalMerged(map[string]string{"foo": "bar"}, map[string]string{"zed": "xyz"})
 	assert.NoError(t, err)
 	assert.Equal(t, []byte(`{"foo":"bar","zed":"xyz"}`), j)
+
+	// either or both sides having no properties
+	j, err = jsonx.MarshalMerged(struct{}{}, map[string]string{"zed": "xyz"})
+	assert.NoError(t, err)
+	assert.Equal(t, []byte(`{"zed":"xyz"}`), j)
+
+	j, err = jsonx.MarshalMerged(map[string]string{"foo": "bar"}, map[string]string(nil))
+	assert.NoError(t, err)
+	assert.Equal(t, []byte(`{"foo":"bar"}`), j)
+
+	j, err = jsonx.MarshalMerged(nil, struct{}{})
+	assert.NoError(t, err)
+	assert.Equal(t, []byte(`{}`), j)
 }
 
 func TestMustMarshal(t *testing.T) {

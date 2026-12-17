@@ -14,9 +14,10 @@ type Batcher[T any] struct {
 	maxAge   time.Duration
 
 	buffer    chan T
-	force     chan *sync.WaitGroup
-	batch     []T          // only accessed by the background goroutine
-	batchSize atomic.Int64 // mirrors len(batch) for reading from other goroutines
+	force     chan chan struct{}
+	stopped   chan struct{} // closed when the background goroutine exits
+	batch     []T           // only accessed by the background goroutine
+	batchSize atomic.Int64  // mirrors len(batch) for reading from other goroutines
 	timeout   <-chan time.Time
 
 	ctx    context.Context
@@ -35,7 +36,8 @@ func NewBatcher[T any](process func(batch []T), maxItems int, maxAge time.Durati
 		buffer:   make(chan T, bufferSize),
 		batch:    make([]T, 0, maxItems),
 		timeout:  nil,
-		force:    make(chan *sync.WaitGroup, 1),
+		force:    make(chan chan struct{}),
+		stopped:  make(chan struct{}),
 		ctx:      ctx,
 		cancel:   cancel,
 	}
@@ -47,6 +49,7 @@ func (b *Batcher[T]) Start(wg *sync.WaitGroup) {
 
 	go func() {
 		defer wg.Done()
+		defer close(b.stopped)
 
 		for {
 			select {
@@ -64,10 +67,10 @@ func (b *Batcher[T]) Start(wg *sync.WaitGroup) {
 					b.flush()
 				}
 
-			case fwg := <-b.force:
+			case flushed := <-b.force:
 				// drain everything (batch + buffer) and signal completion
 				b.drain()
-				fwg.Done()
+				close(flushed)
 
 			case <-b.timeout:
 				// flush whatever we have
@@ -94,12 +97,14 @@ func (b *Batcher[T]) Stop() {
 	b.cancel()
 }
 
-// Flush forces a flush of the current batch.
+// Flush forces a flush of the current batch. Returns immediately if the batcher has stopped, as stopping flushes.
 func (b *Batcher[T]) Flush() {
-	wg := &sync.WaitGroup{}
-	wg.Add(1)
-	b.force <- wg
-	wg.Wait()
+	flushed := make(chan struct{})
+	select {
+	case b.force <- flushed:
+		<-flushed
+	case <-b.stopped:
+	}
 }
 
 // flushes whatever has been batched

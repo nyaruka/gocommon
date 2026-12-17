@@ -34,6 +34,8 @@ func TestFormat(t *testing.T) {
 		{d1, "tt:mm:ss", "eng-US", "15:04:05", ""},
 		{d2, "tt:mm:ss", "eng-US", "09:45:30", ""},
 		{d2, "t:mm:ss", "eng-US", "9:45:30", ""},
+		{time.Date(2020, 1, 1, 0, 5, 0, 0, time.UTC), "t:mm", "eng-US", "0:05", ""},
+		{time.Date(2020, 1, 1, 10, 5, 0, 0, time.UTC), "t:mm", "eng-US", "10:05", ""},
 		{d1, "YYYY-MM-DDTtt:mm:ssZZZ", "eng-US", "2006-01-02T15:04:05-07:00", ""},
 		{d1, "YYYY-MM-DDTtt:mm:ssZZZ", "eng-US", "2006-01-02T15:04:05-07:00", ""},
 		{d1, "YYYY-MM-DDThh:mm:ss.fffZZZ", "eng-US", "2006-01-02T03:04:05.123-07:00", ""},

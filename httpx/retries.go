@@ -27,9 +27,8 @@ func NewFixedRetries(backoffs ...time.Duration) *RetryConfig {
 // NewExponentialRetries creates a new retry config with the given delays
 func NewExponentialRetries(initialBackoff time.Duration, count int, jitter float64) *RetryConfig {
 	backoffs := make([]time.Duration, count)
-	backoffs[0] = initialBackoff
-	for i := 1; i < count; i++ {
-		backoffs[i] = backoffs[i-1] * 2
+	for i := range backoffs {
+		backoffs[i] = initialBackoff << i
 	}
 
 	return &RetryConfig{Backoffs: backoffs, Jitter: jitter, ShouldRetry: DefaultShouldRetry}
@@ -47,6 +46,10 @@ func (r *RetryConfig) Backoff(n int) time.Duration {
 	}
 
 	base := r.Backoffs[n]
+	if base <= 0 { // nothing to jitter
+		return base
+	}
+
 	jitter := time.Duration(r.Jitter * float64(random.IntN(int(base))-(int(base)/2)))
 	return base + jitter
 }

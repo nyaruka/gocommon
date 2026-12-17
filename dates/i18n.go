@@ -33,7 +33,10 @@ var defaultLocale = "en_US"
 var loadTranslations = sync.OnceFunc(func() {
 	jsonx.MustUnmarshal(i18nJSON, &translations)
 
-	bcp47Matcher = i18n.NewBCP47Matcher(slices.Collect(maps.Keys(translations))...)
+	// the matcher falls back to its first code so that must be the default rather than a random map key
+	codes := slices.Sorted(maps.Keys(translations))
+	codes = slices.DeleteFunc(codes, func(c string) bool { return c == defaultLocale })
+	bcp47Matcher = i18n.NewBCP47Matcher(append([]string{defaultLocale}, codes...)...)
 
 	// not all locales have AM/PM values.. but it's simpler if we just given them a default
 	for _, trans := range translations {
