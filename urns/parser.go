@@ -7,12 +7,12 @@ import (
 
 // Simple URN parser loosely based on RFC2141 (https://www.ietf.org/rfc/rfc2141.txt)
 
-var escapes = map[rune]string{
-	'#': `%23`,
-	'%': `%25`,
-	// '/': `%2F`,  can't enable this until we fix our URNs with slashes
-	'?': `%3F`,
-}
+// each replacer makes a single pass, so an escaped % can't be unescaped again as the start of another sequence
+var (
+	// '/' isn't escaped as `%2F` until we fix our URNs with slashes
+	escaper   = strings.NewReplacer(`#`, `%23`, `%`, `%25`, `?`, `%3F`)
+	unescaper = strings.NewReplacer(`%23`, `#`, `%25`, `%`, `%3F`, `?`)
+)
 
 type parsedURN struct {
 	scheme   string
@@ -82,25 +82,9 @@ func parseURN(urn string) (*parsedURN, error) {
 }
 
 func escape(s string) string {
-	if !strings.ContainsAny(s, "#%?") {
-		return s
-	}
-
-	b := strings.Builder{}
-	for _, c := range s {
-		esc, isEsc := escapes[c]
-		if isEsc {
-			b.WriteString(esc)
-		} else {
-			b.WriteRune(c)
-		}
-	}
-	return b.String()
+	return escaper.Replace(s)
 }
 
 func unescape(s string) string {
-	for ch, esc := range escapes {
-		s = strings.Replace(s, esc, string(ch), -1)
-	}
-	return s
+	return unescaper.Replace(s)
 }

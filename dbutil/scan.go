@@ -48,9 +48,9 @@ func ScanAndValidateJSON(src Scannable, dest any) error {
 func ScanAllJSON[V any](rows *sql.Rows, s []V) ([]V, error) {
 	defer rows.Close()
 
-	var v V
-
 	for rows.Next() {
+		// fresh each row as unmarshalling into an existing value merges into it, or for pointers and maps, reuses it
+		var v V
 		if err := ScanJSON(rows, &v); err != nil {
 			return nil, err
 		}
@@ -63,9 +63,8 @@ func ScanAllJSON[V any](rows *sql.Rows, s []V) ([]V, error) {
 func ScanAllSlice[V any](rows *sql.Rows, s []V) ([]V, error) {
 	defer rows.Close()
 
-	var v V
-
 	for rows.Next() {
+		var v V // fresh each row in case V is a scanner that merges into or reuses itself
 		if err := rows.Scan(&v); err != nil {
 			return nil, err
 		}
@@ -78,10 +77,9 @@ func ScanAllSlice[V any](rows *sql.Rows, s []V) ([]V, error) {
 func ScanAllMap[K comparable, V any](rows *sql.Rows, m map[K]V) error {
 	defer rows.Close()
 
-	var k K
-	var v V
-
 	for rows.Next() {
+		var k K
+		var v V // fresh each row in case V is a scanner that merges into or reuses itself
 		if err := rows.Scan(&k, &v); err != nil {
 			return err
 		}
