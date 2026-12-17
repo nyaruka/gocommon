@@ -1,3 +1,6 @@
+## v1.102.2 (2026-12-17)
+ * Fix bugs in date formatting and ranges, GSM7 segment counting, JSON merging, redaction, HTTP retries and recording, batcher flushing, CloudWatch metrics and S3 reads
+
 ## v1.102.1 (2026-12-17)
  * Fix URN unescaping order
  * Fix ScanAllJSON, ScanAllSlice and ScanAllMap reusing their value across rows
