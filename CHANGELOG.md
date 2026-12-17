@@ -1,3 +1,10 @@
+## v1.102.1 (2026-12-17)
+ * Fix URN unescaping order
+ * Fix ScanAllJSON, ScanAllSlice and ScanAllMap reusing their value across rows
+ * Simplify and tidy code across packages
+ * Update dependencies
+ * Limit the permissions of workflow tokens
+
 ## v1.102.0 (2026-12-10)
  * Add ContactsV1 per-contact queues which nudge consumers once per drain
 
